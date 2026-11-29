@@ -16,7 +16,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['vite.svg'],
+      includeAssets: ['openings.svg', 'openings-180.png'],
       manifest: {
         name: 'Chess Openings Trainer',
         short_name: 'Openings',
@@ -27,11 +27,13 @@ export default defineConfig({
         start_url: '/',
         icons: [
           {
-            src: '/vite.svg',
+            src: '/openings.svg',
             sizes: 'any',
             type: 'image/svg+xml',
             purpose: 'any',
           },
+          { src: '/openings-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/openings-512.png', sizes: '512x512', type: 'image/png' },
         ],
       },
       workbox: {
