@@ -26,7 +26,7 @@ Production files are in `dist/`.
 PWA is enabled with `vite-plugin-pwa`:
 - installs as an app (`display: standalone`)
 - has offline caching via service worker
-- auto-update registration
+- checks for updates on launch and reloads automatically when a new version is ready
 - blocks common browser refresh shortcuts inside the app (`F5`, `Ctrl/Cmd+R`)
 - disables pull-to-refresh style overscroll behavior in app UI
 
