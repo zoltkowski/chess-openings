@@ -2139,6 +2139,12 @@ span.engine-pv-move {
   overflow: hidden;
 }
 
+.main-options-modal {
+  max-height: min(90dvh, calc(100dvh - 2rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .options-grid {
   display: grid;
   gap: 0.5rem;

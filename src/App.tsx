@@ -10546,7 +10546,7 @@ function App() {
 
       {isOptionsOpen && (
         <div className="modal-backdrop" onClick={() => { if (!isTreeEvalRunning) setIsOptionsOpen(false); }}>
-          <div className="modal-card options-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card options-modal main-options-modal" onClick={(e) => e.stopPropagation()}>
             <div
               className={`current-repertoire ${!isBrowseMode ? 'active-repertoire' : ''} ${isEditingRepertoire ? 'editing-repertoire' : ''}`}
               title={activeRepertoireName}
