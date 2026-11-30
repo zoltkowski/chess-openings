@@ -1,6 +1,11 @@
 :root {
   font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
   color: #111827;
+  background: #eef2f7;
+}
+
+:root:where([data-theme="dark"]) {
+  background: #0b1220;
 }
 
 * {

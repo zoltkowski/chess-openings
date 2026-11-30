@@ -1,25 +1,30 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-startup-theme="dark">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <style>
-      html { background: #000; }
-      html[data-theme="light"] { background: #eef2f7; }
-      html:not([data-theme]) #root { visibility: hidden; }
+      html[data-startup-theme="dark"] { background: #000; color-scheme: dark; }
+      html[data-startup-theme="light"] { background: #eef2f7; color-scheme: light; }
+      html[data-startup-theme] #root { visibility: hidden; }
     </style>
     <script>
       try {
         const theme = localStorage.getItem('openings-theme');
         if (theme === 'dark' || theme === 'light') {
+          document.documentElement.dataset.startupTheme = theme;
           document.documentElement.dataset.theme = theme;
         }
       } catch {
         // Keep the startup background until IndexedDB settings load.
       }
     </script>
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="icon" type="image/svg+xml" href="/openings.svg" />
     <link rel="apple-touch-icon" href="/openings-180.png" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>openings</title>
   </head>
   <body>

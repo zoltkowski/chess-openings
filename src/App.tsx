@@ -3400,13 +3400,9 @@ function App() {
     let cancelled = false;
     const hydrateAppState = async () => {
       setStatus('Loading local repertoire...');
-      try {
-        if (navigator.storage?.persist) {
-          await navigator.storage.persist();
-        }
-      } catch {
+      void navigator.storage?.persist?.().catch(() => {
         // Ignore storage persistence permission failures.
-      }
+      });
 
       try {
         const persisted = normalizePersistedState(await idbGet<PersistedAppState>(APP_STATE_KEY));
@@ -3453,6 +3449,7 @@ function App() {
   useLayoutEffect(() => {
     if (!hasHydratedAppState && !storageLoadFailed) return;
     document.documentElement.dataset.theme = themeMode;
+    delete document.documentElement.dataset.startupTheme;
     if (hasHydratedAppState) cacheStartupTheme(themeMode);
   }, [hasHydratedAppState, storageLoadFailed, themeMode]);
 
