@@ -88,6 +88,14 @@ type DateRange = '1m' | '2m' | '3m' | '6m' | '1y' | '3y' | '5y' | '10y' | '20y' 
 type ThemeMode = 'light' | 'dark';
 type EngineChoice = 'stockfish' | 'maia';
 
+function cacheStartupTheme(theme: ThemeMode) {
+  try {
+    localStorage.setItem('openings-theme', theme);
+  } catch {
+    // The theme can still be restored from IndexedDB.
+  }
+}
+
 type AnalysisScratchPosition = {
   fen: string;
   lastMove: [Key, Key] | null;
@@ -2556,7 +2564,6 @@ function MaiaStatusView({ status }: { status: MaiaLoadingStatus | null }) {
 }
 
 function App() {
-  const initialThemeMode: ThemeMode = 'light';
   const initialLichessSource: LichessSource = 'lichess';
   const initialPlayerHandle = '';
   const initialLichessApiToken = '';
@@ -2599,7 +2606,9 @@ function App() {
     black: 'review',
   });
   const [repertoireSide, setRepertoireSide] = useState<'white' | 'black'>('white');
-  const [themeMode, setThemeMode] = useState<ThemeMode>(initialThemeMode);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(
+    () => document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
+  );
   const [isTempBoardFlipped, setIsTempBoardFlipped] = useState(false);
   const [, setStatus] = useState('Ready');
   const [engineDepth, setEngineDepth] = useState(initialEngineDepth);
@@ -3305,7 +3314,8 @@ function App() {
   const lastMove = parseUciMove(selectedNode.moveUci);
 
   const applyPersistedSettingsState = useCallback((persistedSettings: PersistedSettingsState) => {
-    setThemeMode(persistedSettings.themeMode);
+    // The startup theme can be newer than the debounced IndexedDB settings.
+    if (!document.documentElement.dataset.theme) setThemeMode(persistedSettings.themeMode);
     setSelectedEngine(persistedSettings.selectedEngine);
     setBothEngines(persistedSettings.bothEngines);
     setMaiaStrengthElo(persistedSettings.maiaStrengthElo);
@@ -3439,6 +3449,12 @@ function App() {
     void hydrateAppState();
     return () => { cancelled = true; };
   }, [applyPersistedDatabaseState, applyPersistedSettingsState]);
+
+  useLayoutEffect(() => {
+    if (!hasHydratedAppState && !storageLoadFailed) return;
+    document.documentElement.dataset.theme = themeMode;
+    if (hasHydratedAppState) cacheStartupTheme(themeMode);
+  }, [hasHydratedAppState, storageLoadFailed, themeMode]);
 
   useEffect(() => {
     if ((selectedEngine === 'stockfish' || (showMixedEngines && engineRunning && !isGameReviewRunning)) &&
@@ -6636,6 +6652,7 @@ function App() {
       throw error;
     }
 
+    if (parsed.settings) cacheStartupTheme(parsed.settings.themeMode);
     window.alert(`Backup restored successfully.\n\nFile: ${file.name}`);
     window.location.reload();
   };

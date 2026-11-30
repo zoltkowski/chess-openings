@@ -22,7 +22,7 @@ export default defineConfig({
         short_name: 'Openings',
         description: 'Opening preparation and training app',
         theme_color: '#0f172a',
-        background_color: '#eef2f7',
+        background_color: '#000000',
         display: 'standalone',
         start_url: '/',
         icons: [

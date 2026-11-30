@@ -2,6 +2,21 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <style>
+      html { background: #000; }
+      html[data-theme="light"] { background: #eef2f7; }
+      html:not([data-theme]) #root { visibility: hidden; }
+    </style>
+    <script>
+      try {
+        const theme = localStorage.getItem('openings-theme');
+        if (theme === 'dark' || theme === 'light') {
+          document.documentElement.dataset.theme = theme;
+        }
+      } catch {
+        // Keep the startup background until IndexedDB settings load.
+      }
+    </script>
     <link rel="icon" type="image/svg+xml" href="/openings.svg" />
     <link rel="apple-touch-icon" href="/openings-180.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
