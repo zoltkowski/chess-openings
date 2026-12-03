@@ -1,0 +1,30 @@
+.game-analysis-backdrop.exercise-backdrop {
+  background: #e8edf4;
+}
+
+.app.theme-dark .game-analysis-backdrop.exercise-backdrop {
+  background: #141b27;
+}
+
+.game-analysis-modal.exercise-modal {
+  box-sizing: border-box;
+  width: min(33rem, 100%);
+  max-height: calc(100dvh - 2rem);
+}
+
+.review-exercise {
+  display: grid;
+  gap: .65rem;
+}
+
+.review-exercise .board {
+  width: min(100%, 56dvh);
+}
+
+.review-exercise-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+}

@@ -44,16 +44,17 @@ const contradicts = (a: Evaluation, b: Evaluation) => {
 export async function runGameReview(options: Options): Promise<Result[]> {
   const { query, deep, depth, cancelled, signal } = options;
   const path = options.path.map(node => node.fen === 'start' ? { ...node, fen: new Chess().fen() } : node);
-  const bookMetadata = new Map(options.bookResults.map(r => [r.nodeId, r]));
-  const results = deep ? [] as Result[] : [...options.bookResults];
+  const results = [...options.bookResults];
   const books = new Set(results.map(r => r.nodeId));
+  const orderedResults = () => path.slice(1).flatMap(n => results.find(r => r.nodeId === n.id) ?? []);
+  if (books.size === path.length - 1) return orderedResults();
   const root = path[0].fen;
   const histories: string[][] = [[]];
   for (const node of path.slice(1)) histories.push([...histories.at(-1)!, ...(node.moveUci ? [node.moveUci] : [])]);
   const positions = new Map<string, { index: number; best: Evaluation; played: Evaluation }>();
-  let done = results.length, total = path.length - 1;
+  let done = 0, total = path.length - 1 - books.size;
   let refinements = 0, maiaQueries = 0, maiaFailures = 0;
-  const publish = () => options.publish(path.slice(1).flatMap(n => results.find(r => r.nodeId === n.id) ?? []));
+  const publish = () => options.publish(orderedResults());
   const progress = (index: number, phase: Phase, score: string | null = null) => {
     const before = path[index - 1], node = path[index];
     options.progress({ done, total, moveText: `${before.fen.split(' ')[5]}${before.fen.split(' ')[1] === 'b' ? '…' : '.'} ${node.moveSan ?? ''}`, phase, liveScoreText: score },
@@ -120,11 +121,11 @@ export async function runGameReview(options: Options): Promise<Result[]> {
       bestMoveUci: best.bestMove, bestScoreText: best.hasScore ? best.scoreText : null, playedScoreText: played.hasScore ? played.scoreText : null,
       bestScoreCp: best.hasScore && !isMateScore(best.scoreText) ? best.evalCp : null,
       playedScoreCp: played.hasScore && !isMateScore(played.scoreText) ? played.evalCp : null,
-      bestWdl: best.wdl, playedWdl: played.wdl, bestPv: savePv ? best.pv : '', playedPv: savePv ? played.pv : '',
+      bestWdl: best.wdl, playedWdl: played.wdl,
+      bestPv: savePv ? best.pv : best.pv.split(/\s+/).slice(0, 6).join(' '), playedPv: savePv ? played.pv : '',
       terminalOutcome: ending ? after.isCheckmate() ? 'checkmate' : 'draw' : null,
       depth: ending ? best.depth : Math.min(best.depth, played.depth), nodes: best.nodes + played.nodes,
       lossPoints: impact, status, category: quality(impact), ...metrics,
-      bookRepertoireName: bookMetadata.get(node.id)?.bookRepertoireName,
       uncertaintyReason: status === 'uncertain' ? 'Evaluation changed category, contradicted the best line, or could not be confirmed within the search budget.' : undefined,
       maiaStatus: 'skipped', maiaUnavailableReason: 'Reserved for important decisions after Stockfish screening.',
       maiaElo: clampRating(anchor), maiaAnchorElo: anchor, maiaOpponentElo: clampRating(opponent),
@@ -132,11 +133,6 @@ export async function runGameReview(options: Options): Promise<Result[]> {
       checkedOpponent: after.isCheck(), answeredCheck: beforeChess.isCheck(), ratingSystem: options.ratingSystem, ratingPool: options.ratingPool,
       attackEvidence: status === 'complete' && isMateScore(played.scoreText) && outcomeIndex(played.scoreText, null) === 100 && !ending
         ? 'Stockfish confirms a forced mating continuation against best defense.' : undefined };
-    // A repertoire match is context, never proof that a move is sound.
-    if (bookMetadata.has(node.id) && impact !== null && impact < config.goodLoss) {
-      result.decisionWeight = (result.decisionWeight ?? 0) * 0.4;
-      result.maiaPriority = (result.maiaPriority ?? 0) * 0.4;
-    }
     results.push(result); positions.set(node.id, { index: i, best, played }); done++; publish();
   }
   if (cancelled()) return results;
@@ -157,7 +153,7 @@ export async function runGameReview(options: Options): Promise<Result[]> {
         const evidence = await lookupOpening(path[i-1].fen, node.moveUci, knowledgeController.signal, options.explorerToken);
         if (evidence && evidence.totalGames >= 20) {
           result.openingEvidence = evidence;
-          if ((evidence.frequency ?? 0) >= 0.2 && (result.lossPoints ?? 100) < config.goodLoss && !bookMetadata.has(result.nodeId)) {
+          if ((evidence.frequency ?? 0) >= 0.2 && (result.lossPoints ?? 100) < config.goodLoss) {
             result.decisionWeight = (result.decisionWeight ?? 0) * 0.4; result.maiaPriority = (result.maiaPriority ?? 0) * 0.4;
           }
         }

@@ -162,6 +162,7 @@ assert.equal(moveLoss('+10.00',1000,'+7.00',700,[1000,0,0],[1000,0,0]),0);
 assert(moveLoss('+0.60',60,'-1.00',-100,[400,500,100],[100,400,500])>=20);
 
 const { runGameReview } = await import(moduleUrl('src/analysis/gameReview.ts'));
+const { judgeExerciseAttempt } = await import(moduleUrl('src/analysis/exerciseModel.ts'));
 globalThis.fetch = async () => new Response('',{status:503});
 const neuralCalls = [];
 globalThis.analysisTestMaia = async input => {
@@ -194,14 +195,28 @@ assert(neuralCalls.every(c=>c.eloOppo===(new Chess(c.fen).turn()==='w'?2100:1100
 assert(results.filter(r=>r.mover==='white').every(r=>r.maiaAnchorElo===900));
 assert.equal(buildReport(results,{}).players[0].profile.rating,null);
 assert(queries.every(q=>q.positionCommand.includes('position fen')));
+const beforeBook=queries.length, beforeBookMaia=neuralCalls.length;
+const bookRows=results.slice(0,2).map(row=>({...row,status:'book',category:'book',bestScoreText:null,playedScoreText:null,lossPoints:null,maiaStatus:undefined}));
+for (const deep of [false,true]) {
+  const allBook=await runGameReview({...base,deep,path:path.slice(0,3),bookResults:bookRows});
+  assert(allBook.every(row=>row.status==='book'&&row.playedScoreText===null&&row.lossPoints===null));
+  assert.equal(queries.length,beforeBook,'both review modes skip Stockfish on an all-book line');
+  assert.equal(neuralCalls.length,beforeBookMaia,'both review modes skip Maia on an all-book line');
+}
+const mixedQueries=[];
+const mixed=await runGameReview({...base,depth:13,path:path.slice(0,4),bookResults:bookRows,
+  query:input=>{mixedQueries.push(input);return query(input)}});
+assert.deepEqual(mixed.map(row=>row.status),['book','book','complete']);
+assert(mixedQueries.length>0&&mixedQueries.every(input=>input.positionCommand.includes('moves e2e4 e7e5')),
+  'an evaluation after the book prefix still includes its history');
 const before=queries.length;
-await runGameReview({...base,deep:false,path:[path[0],path[1]],bookResults:[{...results[0],status:'book',category:'book'}]});
-assert.equal(queries.length,before,'quick review retains its repertoire shortcut');
 await runGameReview({...base,cancelled:()=>true}); assert.equal(queries.length,before,'cancelled reviews must stop');
-const deepBook=await runGameReview({...base,path:[path[0],path[1]],bookResults:[{...results[0],status:'book',category:'book',bookRepertoireName:'Test repertoire'}]});
-assert.equal(deepBook[0].status,'complete','detailed review checks repertoire moves objectively');
-assert.equal(deepBook[0].bookRepertoireName,'Test repertoire');
-assert.equal(deepBook[0].maiaStatus,'complete','non-obvious repertoire moves still receive Maia profiles');
+
+const score=(scoreText,evalCp,hasScore=true)=>({scoreText,evalCp,hasScore,pv:'e2e4 e7e5'});
+assert.equal(judgeExerciseAttempt(score('+0.42',42),score('+0.40',40)).verdict,'accepted');
+assert.equal(judgeExerciseAttempt(score('+0.42',42),score('-2.50',-250)).verdict,'retry');
+assert.equal(judgeExerciseAttempt(score('+M2',100000),score('-M3',-100000)).verdict,'retry');
+assert.equal(judgeExerciseAttempt(score('+0.42',42),score('?',0,false)).verdict,'unavailable');
 
 const opportunityRows=[{...results[0],nodeId:'gift',mover:'white',lossPoints:20,status:'complete'},
   {...results[1],nodeId:'reply',mover:'black',lossPoints:12,status:'complete'}];

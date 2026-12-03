@@ -7,12 +7,14 @@ type Props = {
   results: ReportMove[];
   positions: Record<string, string>;
   onSelect: (nodeId: string) => void;
+  canPractice: (nodeId: string) => boolean;
+  onPractice: (nodeId: string) => void;
   mode?: 'quick' | 'deep';
 };
 
 const clampScore = (value: number) => Math.tanh(value / 40);
 
-export function GameReport({ results, positions, onSelect, mode }: Props) {
+export function GameReport({ results, positions, onSelect, canPractice, onPractice, mode }: Props) {
   const report = useMemo(() => buildReport(results, positions), [results, positions]);
   const [requestedNodeId, setSelectedNodeId] = useState('');
   const selectedNodeId = report.points.some(point => point.nodeId === requestedNodeId)
@@ -37,23 +39,45 @@ export function GameReport({ results, positions, onSelect, mode }: Props) {
     segments.at(-1)!.push(point);
   }
 
+  const skipped = results.filter(result => result.status === 'book').length;
+  const classified = report.players.reduce((count, player) => count + player.count, 0);
+
   return (
     <div className="game-report">
-      <header className="gr-hero">
-        <div>
-          <span className="gr-kicker">GAME STORY</span>
-          <h2>{report.headline}</h2>
-          <p>{mode === 'quick' ? 'The balance of the game, key opportunities and a human perspective from Maia on selected decisions.' : 'Engine evaluations show who stood better. Maia compares choices with human play at different ratings; its profile is experimental, not a calibrated Elo rating.'}</p>
-        </div>
-      </header>
+      <p className="gr-overview">{classified} moves assessed{skipped > 0 && ` · ${skipped} repertoire moves skipped`}</p>
+      {skipped > 0 && skipped === results.length ? <p className="gr-empty">Every move is in an active repertoire.</p> : <>
+      <section aria-labelledby="gr-key-moments">
+        <h3 id="gr-key-moments" className="gr-key-title">Key moments</h3>
+        {report.moments.length ? <ul className="gr-moment-list">{report.moments.map(moment => {
+          const move = results.find(result => result.nodeId === moment.nodeId)!;
+          const practice = canPractice(moment.nodeId);
+          const side = move.mover === 'white' ? 'White' : 'Black';
+          return <li className={`gr-moment ${moment.kind}`} key={moment.nodeId}>
+            <div className="gr-moment-copy">
+              <span className="gr-moment-label">Move {move.moveNumber} · {side}</span>
+              <b>{practice ? (move.lossPoints ?? 0) >= 5 ? 'Find a better move' : 'Find a strong move' : moment.title}</b>
+            </div>
+            <div className="gr-moment-actions">
+              {practice && <button type="button" className="gr-practice" onClick={() => onPractice(moment.nodeId)} aria-label={`Try move ${move.moveNumber} as ${side}`}>Try move</button>}
+              <button type="button" onClick={() => onSelect(moment.nodeId)} aria-label={`Review ${moment.label}`}>Review</button>
+            </div>
+            <details className="gr-moment-evidence"><summary>Why this moment?</summary><p><b>{moment.title}</b> {moment.description}</p></details>
+          </li>;
+        })}</ul> : <p className="gr-empty">No key moments were confirmed.</p>}
+      </section>
 
+      <details className="gr-more gr-disclosure">
+        <summary>Analysis details</summary>
+        <div className="gr-detail-content">
       <section className="gr-player-grid" aria-label="Player performance">
         {report.players.map((player) => (
           <article className={`gr-player-card ${player.side}`} key={player.side}>
             <div className="gr-player-top"><span>{player.side === 'white' ? 'WHITE' : 'BLACK'}</span><span className="gr-profile-rating">Maia reference · {player.profile.anchor}</span></div>
             <div className="gr-rating-main">{player.qualityScore === null ? '—' : player.qualityScore.toFixed(0)}<small>/100 decision quality · Stockfish index</small></div>
+            <div className="gr-player-summary"><span><b>{player.sound}/{player.count}</b> sound decisions</span><span><b>{player.errors}</b> serious errors</span><span><b>{player.missed}</b> missed chances</span></div>
+            {[...player.strengths, ...player.weaknesses].map(insight => <button type="button" className="gr-insight" key={insight.text} onClick={() => onSelect(insight.nodeId)}>{insight.text} ↗</button>)}
+            <details className="gr-player-details"><summary>Player details and Maia context</summary>
             {mode === 'quick' ? <>
-              <div className="gr-rating-main">{player.sound}/{player.count}<small> sound decisions · Stockfish</small></div>
               <p className="gr-profile-reason">Anchor: {player.profile.anchorSource === 'pgn' ? 'raw PGN player rating' : 'chosen benchmark'} ({player.profile.anchor}). Maia model queries use levels 1100–3000{player.profile.anchor < 1100 || player.profile.anchor > 3000 ? `; this anchor is outside that range, so the model uses ${Math.max(1100, Math.min(3000, player.profile.anchor))} and no performance estimate is available` : ''}. {player.maiaCount} selected decisions; this is not an estimated player rating.</p>
             </> : <>
               <div className="gr-model-match">{player.profile.rating === null ? 'Strength profile: not enough evidence' : `Closest Maia level: ${player.profile.rating}${player.profile.atBoundary ? ' · edge of tested range' : ''}`}</div>
@@ -77,7 +101,7 @@ export function GameReport({ results, positions, onSelect, mode }: Props) {
               <p>{player.pressure.faced} demanding replies faced; {player.pressure.held} handled accurately. Maia predicts at most 30% sound-response mass for these positions, including unassessed alternatives.</p>
               <p>You offered {player.opportunities.offered} opportunities; the opponent missed {player.opportunities.escaped} of them.</p>
             </div>
-            {[...player.strengths, ...player.weaknesses].map(insight => <button type="button" className="gr-insight" key={insight.text} onClick={() => onSelect(insight.nodeId)}>{insight.text} ↗</button>)}
+            </details>
           </article>
         ))}
       </section>
@@ -105,7 +129,8 @@ export function GameReport({ results, positions, onSelect, mode }: Props) {
         </div>
       </section>
 
-      <section className="gr-section">
+      <details className="gr-section gr-disclosure">
+        <summary>Game phases</summary>
         <div className="gr-section-heading"><div><span className="gr-kicker">BY PHASE</span><h3>How the game changed</h3></div><span className="gr-small-note">Lower average impact means steadier play.</span></div>
         <div className="gr-phase-grid">{report.phases.map((phase) => <article className="gr-phase-card" key={phase.name}>
           <div className="gr-phase-card-top"><h4>{phase.name}</h4><span>{phase.start} – {phase.end}</span></div>
@@ -116,25 +141,22 @@ export function GameReport({ results, positions, onSelect, mode }: Props) {
           <div className="gr-phase-loss"><span>White <b>{phase.whiteLoss === null ? '—' : phase.whiteLoss.toFixed(1)}</b></span><span>Black <b>{phase.blackLoss === null ? '—' : phase.blackLoss.toFixed(1)}</b></span></div>
           <p className="gr-small-note">{phase.activity}</p>
         </article>)}</div>
-      </section>
-
-      <section className="gr-section">
-        <div className="gr-section-heading"><div><span className="gr-kicker">MOMENTS THAT MATTERED</span><h3>Best finds, saves and turning points</h3></div></div>
-        {report.moments.length ? <div className="gr-moment-list">{report.moments.map((moment) => <button className={`gr-moment ${moment.kind}`} key={`${moment.nodeId}-${moment.kind}`} type="button" onClick={() => onSelect(moment.nodeId)}>
-          <span className="gr-moment-label">{moment.label}</span><span className="gr-moment-copy"><b>{moment.title}</b><span>{moment.description}</span></span><span className="gr-moment-arrow" aria-hidden="true">↗</span>
-        </button>)}</div> : <p className="gr-empty">No standout moments were confirmed by the available engine analysis.</p>}
-      </section>
-      {(report.opening || report.tablebase) && <section className="gr-section gr-evidence">
+      </details>
+      {(report.opening || report.tablebase) && <details className="gr-section gr-evidence gr-disclosure">
+        <summary>Opening and tablebase evidence</summary>
         <div className="gr-section-heading"><div><span className="gr-kicker">POSITION EVIDENCE</span><h3>Opening and tablebase context</h3></div></div>
         {report.opening && <p><b>{report.opening.name ?? 'Opening Explorer'}</b> · played move frequency: {report.opening.frequency === undefined ? 'unknown' : `${(report.opening.frequency * 100).toFixed(1)}%`} · sample: {report.opening.playedGames === undefined ? 'unknown' : report.opening.playedGames} / {report.opening.totalGames === undefined ? 'unknown' : report.opening.totalGames} games <button type="button" onClick={() => onSelect(report.opening!.nodeId)}>Open position ↗</button></p>}
         {report.tablebase && <p><b>Tablebase</b> · {report.tablebase.category === 'cursed-win' ? 'the position is a win except for the 50-move rule; practical result is a draw' : report.tablebase.category === 'blessed-loss' ? 'the position is a loss except that the 50-move rule permits a draw' : report.tablebase.category} <button type="button" onClick={() => onSelect(report.tablebase!.nodeId)}>Open position ↗</button></p>}
-      </section>}
+      </details>}
       <details className="gr-method"><summary>How to read this report</summary>
-        <p>Impact uses the difference in Stockfish expected score (WDL, percentage points) when available; otherwise it uses the bounded cp-based comparison index. It is not calibrated against game outcomes. Sound decisions lose fewer than 5 impact points; serious errors lose at least 10. Uncertain and unavailable evaluations are excluded from quality averages. Quick review also skips repertoire moves; detailed review checks them.</p>
+        <p>Impact uses the difference in Stockfish expected score (WDL, percentage points) when available; otherwise it uses the bounded cp-based comparison index. It is not calibrated against game outcomes. Sound decisions lose fewer than 5 impact points; serious errors lose at least 10. Repertoire moves are skipped. Uncertain and unavailable evaluations are excluded from quality averages.</p>
         <p>Decision quality is our own 0–100 index: the importance-weighted mean of max(0, 1 − impact/35), excluding obvious and already decided positions. It is not Lichess accuracy or Elo. Phases are estimated from material and development.</p>
         <p>Detailed review compares up to seven Maia levels over ±600 points with the opponent’s rating fixed. The closest level uses weighted move likelihoods on all usable profiles, including mistakes and style patterns, without a rating prior. It requires at least eight profiled decisions, three quality-supported signals and separation between levels. Style alone does not establish strength. This is an experimental model resemblance, not a calibrated Elo estimate; no confidence interval is claimed. Budget limits and missing samples reduce coverage.</p>
         <p>An opportunity is linked to the immediately preceding opponent error. Accurate replies exploit it; losses of at least half the benefit (and five impact points) count as substantially missed. These events are not added a second time to quality loss. Demanding replies require a conservative Maia upper bound of 30% for sound responses.</p>
       </details>
+      </div>
+      </details>
+      </>}
     </div>
   );
 }

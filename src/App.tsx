@@ -26,6 +26,8 @@ import '@lichess-org/chessground/assets/chessground.brown.css';
 import '@lichess-org/chessground/assets/chessground.cburnett.css';
 import './App.css';
 import { GameReport } from './analysis/GameReport';
+import { ReviewExercise, type ExerciseBoardProps } from './analysis/ReviewExercise';
+import { canPracticeReviewMove, judgeExerciseAttempt, type ExerciseCheck } from './analysis/exerciseModel';
 import { AnalysisButton } from './analysis/AnalysisButton';
 import { runGameReview } from './analysis/gameReview';
 import type { CandidateEvaluation, DecisionMetrics } from './analysis/decisionMetrics';
@@ -2551,6 +2553,11 @@ function Board(props: {
     onLostPointerCapture={event => endAnnotation(event, false)} />;
 }
 
+function ExerciseBoard(props: ExerciseBoardProps) {
+  return <Board {...props} lastMove={props.lastMove} arrows={[]} annotations={[]} drawing={false}
+    disableDrawing onAnnotationsChange={() => {}} />;
+}
+
 function MaiaStatusView({ status }: { status: MaiaLoadingStatus | null }) {
   if (status?.phase === 'initializing') return <div className="maia-load-status" role="status">Inicjalizacja Maia-3 w WebAssembly…</div>;
   if (status?.phase === 'downloading') {
@@ -2737,6 +2744,7 @@ function App() {
   const [analysisMaiaNotice, setAnalysisMaiaNotice] = useState<{ kind: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [gameAnalysisReport, setGameAnalysisReport] = useState<GameAnalysisReport | null>(null);
   const [showAnalysisReport, setShowAnalysisReport] = useState(false);
+  const [practiceNodeId, setPracticeNodeId] = useState<string | null>(null);
   useEffect(() => subscribeMaiaStatus((status) => {
     setMaiaLoaded(isMaiaReady());
     if (status.phase === 'loading' && status.detail && typeof status.detail !== 'string') {
@@ -3003,11 +3011,15 @@ function App() {
 
   const path = useMemo(() => buildPath(tree, selectedNode.id), [tree, selectedNode.id]);
   const mainLinePath = useMemo(() => buildMainLinePath(tree), [tree]);
+  const mainLineBookMoves = useMemo(() => findBookMovesForGame(mainLinePath, bookRepertoireIndex), [mainLinePath, bookRepertoireIndex]);
   const currentPathGameKey = path.map((node) => `${node.id}:${node.moveUci ?? ''}:${node.fen}`).join('|');
   const gameAnalysisReportMatchesLine = Boolean(
     gameAnalysisReport &&
     gameAnalysisReport.side === activeSide &&
     gameAnalysisReport.gameKey === mainLinePath.map(node => `${node.id}:${node.moveUci ?? ''}:${node.fen}`).join('|') &&
+    gameAnalysisReport.results.every(result => mainLineBookMoves.has(result.nodeId)
+      ? result.status === 'book' && result.playedScoreText == null
+      : result.status !== 'book') &&
     (gameAnalysisReport.sourceId
       ? gameAnalysisReport.sourceId === (activeRepertoireIdBySide[activeSide] ?? `browse:${activeSide}`) &&
         gameAnalysisReport.rootNodeId === tree.rootId &&
@@ -4899,9 +4911,9 @@ function App() {
 
     const analysisTree = trees[activeSide];
     const originalNodeId = selectedNode.id;
-    const gamePath = buildMainLinePath(analysisTree);
+    const gamePath = mainLinePath;
     if (gamePath.length < 2) return;
-    const bookMoves = findBookMovesForGame(gamePath, bookRepertoireIndex);
+    const bookMoves = mainLineBookMoves;
     const analysisMaiaElo = analysisBenchmarkElo;
     const ratingMetadata = { white: analysisContext.whiteRating, black: analysisContext.blackRating };
     const bookResults: GameAnalysisMoveResult[] = gamePath.slice(1).flatMap((node, index) => {
@@ -4932,7 +4944,6 @@ function App() {
     });
     const analysisSide = activeSide;
     const gameKey = gamePath.map((node) => `${node.id}:${node.moveUci ?? ''}:${node.fen}`).join('|');
-    const bookMoveCount = bookResults.length;
     const initialReport: GameAnalysisReport = {
       version: 2,
       gameKey,
@@ -4948,17 +4959,26 @@ function App() {
       playerRatings: ratingMetadata ? { white: ratingMetadata.white, black: ratingMetadata.black } : undefined,
       depth: engineDepth,
       status: 'running',
-      results: deep ? [] : bookResults,
+      results: bookResults,
     };
     analysisGameCancelRef.current = false;
     const reviewAbort = new AbortController();
     analysisReviewAbortRef.current = reviewAbort;
     setGameAnalysisReport(initialReport);
+    setPracticeNodeId(null);
     setShowAnalysisReport(false);
+    if (bookResults.length === gamePath.length - 1) {
+      reviewAbort.abort();
+      analysisReviewAbortRef.current = null;
+      setAnalysisMaiaNotice(null);
+      setGameAnalysisReport({ ...initialReport, status: 'complete' });
+      setShowAnalysisReport(true);
+      return;
+    }
     setAnalysisMaiaNotice(null);
     setAnalysisGameProgress({
       done: 0,
-      total: gamePath.length - 1,
+      total: gamePath.length - 1 - bookResults.length,
       moveText: 'Preparing analysis',
       phase: 'best',
       liveScoreText: null,
@@ -4985,11 +5005,6 @@ function App() {
     };
 
     try {
-      if (!deep && bookMoveCount === gamePath.length - 1) {
-        setGameAnalysisReport({ ...initialReport, status: 'complete' });
-        setShowAnalysisReport(true);
-        return;
-      }
       if (!stockfishRef.current) {
         setStockfishGeneration((value) => value + 1);
         await new Promise((resolve) => window.setTimeout(resolve, 0));
@@ -5057,6 +5072,30 @@ function App() {
       analysisCurrentBoardNodeRef.current = null;
       setAnalysisGameProgress(null);
     }
+  };
+
+  const checkReviewExercise = async (result: GameAnalysisMoveResult, uci: string, signal: AbortSignal): Promise<ExerciseCheck> => {
+    const index = mainLinePath.findIndex(node => node.id === result.nodeId);
+    if (index < 1) return { verdict: 'unavailable' };
+    if (!stockfishRef.current) setStockfishGeneration(value => value + 1);
+    for (let attempt = 0; attempt < 160 && !engineReadyRef.current; attempt++) {
+      signal.throwIfAborted();
+      await new Promise(resolve => window.setTimeout(resolve, 50));
+    }
+    signal.throwIfAborted();
+    const history = mainLinePath.slice(1, index).map(node => node.moveUci).join(' ');
+    const query = {
+      fen: fullBoardFen(mainLinePath[index - 1].fen), depth: engineDepth,
+      positionCommand: `position fen ${fullBoardFen(mainLinePath[0].fen)}${history ? ` moves ${history}` : ''}`,
+      perspectiveSide: result.mover, engineChoice: 'stockfish' as const,
+      movetimeMs: 850, preserveInteractiveLines: true, signal,
+    };
+    const best = await runStockfishSingleQuery(query);
+    if (!best.hasScore) return { verdict: 'unavailable' };
+    if (best.bestMove === uci) return { verdict: 'accepted', pv: best.pv };
+    const attempt = await runStockfishSingleQuery({ ...query, searchMoves: [uci] });
+    if (attempt.bestMove !== uci) return { verdict: 'unavailable' };
+    return judgeExerciseAttempt(best, attempt);
   };
 
   const getScopeSuccessRate = (side: Side, scopeId: string, fen: string) => {
@@ -7205,13 +7244,25 @@ function App() {
   const canToggleStockfishArrows = stockfishLoaded && engineRunning;
   const visibleEngineStatus =
     engineStatus === 'done' || engineStatus === 'stopped' || engineStatus === 'analyzing' ? '' : engineStatus;
+  const savedScoreIndex = mainLinePath.findIndex(node => node.id === selectedNode.id);
+  const savedScoreCurrent = isBrowseMode && gameAnalysisReportMatchesLine && boardFen === selectedNode.fen && !hoveredEngineMove
+    ? gameAnalysisReport?.results.find(result => result.nodeId === selectedNode.id) : null;
+  const savedScoreNext = isBrowseMode && gameAnalysisReportMatchesLine && boardFen === selectedNode.fen && !hoveredEngineMove && savedScoreIndex >= 0
+    ? gameAnalysisReport?.results.find(result => result.nodeId === mainLinePath[savedScoreIndex + 1]?.id) : null;
+  // Older reports may lack a played score for a book move. The next move's
+  // best score describes the same position, from the next mover's perspective.
+  const savedScoreResult = savedScoreCurrent?.playedScoreText ? savedScoreCurrent : savedScoreNext;
+  const savedScoreText = savedScoreCurrent?.playedScoreText ?? savedScoreNext?.bestScoreText;
+  const normalizedSavedScore = savedScoreText ? normalizeEvalSignText(savedScoreText.replace(/^#(-?\d+)$/, 'M$1')) : null;
+  const savedEngineEval = normalizedSavedScore && savedScoreResult
+    ? playerScoreForWhite(normalizedSavedScore, savedScoreResult.mover) : null;
   const currentEngineEvalRaw = engineRunning
     ? showMixedEngines
       ? comparison?.stockfishMoves[0]?.scoreText ?? null
       : selectedEngine === 'stockfish' && enginePvFen === maiaPositionFen
         ? engineLines[0]?.scoreText ?? null
         : null
-    : null;
+    : savedEngineEval;
   const currentEngineEval = currentEngineEvalRaw ? normalizeEvalSignText(currentEngineEvalRaw) : null;
   const visibleEngineEval = currentEngineEval ? `(${currentEngineEval})` : '';
   const visibleLichessStatus = (() => {
@@ -9096,6 +9147,24 @@ function App() {
     );
   })() : null;
 
+  const reportIsOpen = showAnalysisReport && gameAnalysisReportMatchesLine;
+  const getPracticePosition = (nodeId: string) => {
+    const parentId = tree.nodes[nodeId]?.parentId;
+    return parentId && tree.nodes[parentId] ? fullBoardFen(tree.nodes[parentId].fen) : undefined;
+  };
+  const practiceResult = reportIsOpen && practiceNodeId
+    ? gameAnalysisReport?.results.find(result => result.nodeId === practiceNodeId) : undefined;
+  const practiceFen = practiceResult ? getPracticePosition(practiceResult.nodeId) : undefined;
+  const closeReport = () => {
+    setPracticeNodeId(null);
+    setShowAnalysisReport(false);
+  };
+  const openReviewedMove = (nodeId: string) => {
+    navigateToNode(activeSide, nodeId);
+    setPortraitTab('moves');
+    closeReport();
+  };
+
   if (storageLoadFailed) {
     return (
       <div className={`app ${themeMode === 'dark' ? 'theme-dark' : ''}`}>
@@ -9130,7 +9199,7 @@ function App() {
         onChange={importBackupFile}
       />
 
-      <main className="layout">
+      <main className="layout" inert={reportIsOpen}>
         <section className="left-panel">
           <div className={`board-row ${isTrainingActive ? 'training-mode' : ''}`}>
             {!isTrainingActive && <ExplorerPanel className={`lichess-panel card portrait-pane ${portraitTab === 'lichess' ? 'active' : ''}`}
@@ -10116,34 +10185,38 @@ function App() {
         </section>
       </main>
 
-      {showAnalysisReport && gameAnalysisReport && gameAnalysisReportMatchesLine && (
-        <div className="modal-backdrop game-analysis-backdrop" onClick={() => setShowAnalysisReport(false)}>
-          <div className="modal-card game-analysis-modal" role="dialog" aria-modal="true" aria-labelledby="game-analysis-title" onClick={(event) => event.stopPropagation()}>
+      {reportIsOpen && gameAnalysisReport && (practiceResult && practiceFen ? (
+        <div className="modal-backdrop game-analysis-backdrop exercise-backdrop" onClick={() => setPracticeNodeId(null)}>
+          <div className="modal-card game-analysis-modal exercise-modal" role="dialog" aria-modal="true" aria-labelledby="game-analysis-title"
+            onClick={event => event.stopPropagation()} onKeyDown={event => {
+              if (event.key === 'Escape') setPracticeNodeId(null);
+            }}>
             <div className="game-analysis-modal-heading">
-              <h3 id="game-analysis-title">Game analysis</h3>
-              <button type="button" onClick={() => setShowAnalysisReport(false)} aria-label="Close game analysis report">×</button>
+              <h3 id="game-analysis-title">Find the move</h3>
+              <button type="button" autoFocus onClick={() => setPracticeNodeId(null)}>Back to report</button>
             </div>
-            <p>
-              {gameAnalysisReport.status === 'complete' ? 'Analysis complete' : `Analysis ${gameAnalysisReport.status}`}
-              {' · '}{gameAnalysisReport.results.length} moves · {gameAnalysisReport.engine}
-              {gameAnalysisReport.maiaEngine && gameAnalysisReport.maiaElo !== undefined
-                ? ` · ${gameAnalysisReport.maiaEngine} (fallback baseline ${gameAnalysisReport.maiaElo})`
-                : ''}
-            </p>
-            {gameAnalysisReport.status !== 'complete' && <p>Analysis {gameAnalysisReport.status}. Only available results are included.</p>}
-            {gameAnalysisReport.reviewMode !== 'deep' && <p>Quick review: Stockfish plus Maia on up to six selected decisions. Repertoire moves are skipped. Hold the analysis button for detailed review and benchmark settings.</p>}
-            <GameReport mode={gameAnalysisReport.reviewMode} results={gameAnalysisReport.results} positions={Object.fromEntries(Object.values(tree.nodes).map(node => [node.id, node.fen]))}
-              onSelect={(nodeId) => {
-                setSelectedNodeBySide(prev => ({ ...prev, [gameAnalysisReport.side]: nodeId }));
-                setShowAnalysisReport(false);
-              }} />
-            <div className="game-analysis-modal-actions">
-              {!analysisGameProgress && <button type="button" onClick={() => { void analyzeCurrentGame(true); }}>Deep review with Maia (slower)</button>}
-              <button type="button" onClick={() => setShowAnalysisReport(false)}>Close</button>
-            </div>
+            <ReviewExercise key={practiceResult.nodeId} fen={practiceFen} result={practiceResult} Board={ExerciseBoard}
+              checkMove={(uci, signal) => checkReviewExercise(practiceResult, uci, signal)}
+              onReview={() => openReviewedMove(practiceResult.nodeId)} />
           </div>
         </div>
-      )}
+      ) : (
+        <div className="modal-backdrop game-analysis-backdrop" onClick={closeReport}>
+          <div className="modal-card game-analysis-modal" role="dialog" aria-modal="true" aria-labelledby="game-analysis-title"
+            onClick={event => event.stopPropagation()} onKeyDown={event => { if (event.key === 'Escape') closeReport(); }}>
+            <div className="game-analysis-modal-heading">
+              <h3 id="game-analysis-title">Game analysis</h3>
+              <button type="button" autoFocus onClick={closeReport} aria-label="Close game analysis report">×</button>
+            </div>
+            {gameAnalysisReport.status !== 'complete' && <p role="status">Analysis {gameAnalysisReport.status}. Showing available results.</p>}
+            <GameReport mode={gameAnalysisReport.reviewMode} results={gameAnalysisReport.results} positions={Object.fromEntries(Object.values(tree.nodes).map(node => [node.id, node.fen]))}
+              onSelect={openReviewedMove} onPractice={setPracticeNodeId}
+              canPractice={nodeId => canPracticeReviewMove(gameAnalysisReport.results.find(result => result.nodeId === nodeId), getPracticePosition(nodeId))} />
+            {!analysisGameProgress && gameAnalysisReport.reviewMode !== 'deep' && gameAnalysisReport.results.some(result => result.status !== 'book') &&
+              <div className="game-analysis-modal-actions"><button type="button" onClick={() => { void analyzeCurrentGame(true); }}>Review in more detail</button></div>}
+          </div>
+        </div>
+      ))}
 
       {treeOptionDeletePopup && (
         <>
@@ -10604,7 +10677,7 @@ function App() {
                 context={analysisContext} onContextChange={updateAnalysisContext}
                 running={Boolean(analysisGameProgress)}
                 disabled={isTrainingActive || isSuddenDeathActive || isExampleReplayActive || isTreeEvalRunning || (!analysisGameProgress && mainLinePath.length < 2)}>
-                {analysisGameProgress ? 'Stop analysis' : 'Analyze game'}
+                {analysisGameProgress ? 'Stop analysis' : gameAnalysisReportMatchesLine ? 'View game report' : 'Analyze game'}
               </AnalysisButton>}
               <button
                 disabled={isTreeEvalRunning}

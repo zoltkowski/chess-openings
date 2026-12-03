@@ -12,6 +12,11 @@
 .gr-player-card.white { border-top: 3px solid #6a91e9; }.gr-player-card.black { border-top: 3px solid #9a7ce0; }
 .gr-player-top,.gr-phase-card-top { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .gr-player-top > span:first-child { font-size: .72rem; font-weight: 850; letter-spacing: .12em; }
+.gr-player-summary { display: flex; flex-wrap: wrap; gap: .35rem .85rem; margin: .7rem 0; color: var(--gr-muted); font-size: .78rem; line-height: 1.4; }
+.gr-player-summary b { color: var(--gr-ink); }
+.gr-player-details { border-top: 1px solid var(--gr-line); margin-top: .75rem; padding-top: .65rem; }
+.gr-player-details summary,.gr-disclosure > summary { cursor: pointer; color: var(--gr-ink); font-size: .8rem; font-weight: 750; }
+.gr-player-details[open] summary,.gr-disclosure[open] > summary { margin-bottom: .75rem; }
 .gr-profile-rating { color: #54657d; font-size: .75rem; font-weight: 700; }
 .gr-rating-main { margin: .45rem 0 .12rem; font-size: 1.55rem; font-weight: 850; letter-spacing: -.035em; }
 .gr-rating-main small { display: block; color: var(--gr-muted); margin-top: .12rem; font-size: .71rem; font-weight: 650; letter-spacing: 0; }
@@ -53,13 +58,20 @@
 .gr-phase-advantage { margin: .45rem 0; font-size: .76rem; font-weight: 700; }
 .gr-phase-loss { display: flex; justify-content: space-between; border-top: 1px solid var(--gr-line); padding-top: .45rem; color: var(--gr-muted); font-size: .71rem; }
 .gr-phase-loss b { color: var(--gr-ink); margin-left: .16rem; }
-.gr-moment-list { display: grid; gap: .42rem; }
-.gr-moment { display: grid; grid-template-columns: 7.3rem 1fr 1.2rem; align-items: center; gap: .7rem; width: 100%; text-align: left; color: var(--gr-ink); border: 1px solid var(--gr-line); border-left: 3px solid #6b85bb; background: var(--gr-panel); border-radius: 9px; padding: .62rem .72rem; cursor: pointer; }
-.gr-moment:hover,.gr-moment:focus-visible { border-color: #92a9d6; background: #f7f9fd; outline: none; }
+.gr-overview { margin: 0; }
+.gr-key-title { font-size: 1rem; margin: 0 0 .45rem; }
+.gr-moment-list { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
+.gr-moment { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: .4rem .8rem; color: var(--gr-ink); border: 1px solid var(--gr-line); border-left: 3px solid #6b85bb; background: var(--gr-panel); border-radius: 9px; padding: .65rem .75rem; }
 .gr-moment.mistake { border-left-color: #d95c5c; }.gr-moment.defense { border-left-color: #329775; }.gr-moment.turning { border-left-color: #d29936; }.gr-moment.conversion { border-left-color: #7764c4; }
 .gr-moment-label { color: #65738a; font-size: .69rem; font-weight: 800; text-transform: uppercase; letter-spacing: .045em; }
 .gr-moment-copy { display: grid; gap: .12rem; }.gr-moment-copy b { font-size: .81rem; }.gr-moment-copy > span { color: var(--gr-muted); font-size: .75rem; line-height: 1.35; }
-.gr-moment-arrow { color: #7488ad; text-align: right; font-size: 1.1rem; }
+.gr-moment-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.gr-moment-actions button { padding: .4rem .55rem; font-size: .8rem; }
+.game-report button.gr-practice { background: #274c90; color: #fff; border-color: #274c90; }
+.gr-moment-evidence { grid-column: 1 / -1; color: var(--gr-muted); font-size: .75rem; }
+.gr-moment-evidence summary { cursor: pointer; }
+.gr-more { padding: .8rem 0 0; border-top: 1px solid var(--gr-line); }
+.gr-detail-content { display: grid; gap: .85rem; }
 .gr-empty { color: var(--gr-muted); font-size: .82rem; margin: .4rem 0; }
 .gr-evidence p { margin: .35rem 0; color: var(--gr-muted); font-size: .78rem; line-height: 1.5; }
 .gr-evidence p b { color: var(--gr-ink); }
@@ -72,7 +84,6 @@
 .game-analysis-modal:has(.game-report) { width: min(900px,calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow-y: auto; }
 .app.theme-dark .game-report { --gr-ink:#e7ecf5; --gr-muted:#abb7c9; --gr-line:#354155; --gr-panel:#202938; }
 .app.theme-dark .gr-profile-rating { color: #bbc8dd; }.app.theme-dark .gr-stats b,.app.theme-dark .gr-phase-loss b { color: #e7ecf5; }
-.app.theme-dark .gr-moment:hover,.app.theme-dark .gr-moment:focus-visible { background:#273449; }
 @media(max-width:650px) {
   .gr-player-grid { grid-template-columns: 1fr; gap: .55rem; }
   .gr-phase-grid { grid-template-columns: 1fr; }
@@ -82,6 +93,7 @@
   .gr-explorer { grid-template-columns: 1fr auto; }
   .gr-explorer label { grid-column: 1 / -1; }
   .gr-explorer select { min-width: 0; }
-  .gr-moment { grid-template-columns: 1fr 1rem; gap: .2rem .5rem; }
-  .gr-moment-label { grid-column: 1; }.gr-moment-copy { grid-column: 1; }.gr-moment-arrow { grid-column: 2; grid-row: 1 / span 2; }
+}
+@media(max-width:390px) {
+  .gr-moment { grid-template-columns: minmax(0,1fr); }
 }
