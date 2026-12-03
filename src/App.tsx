@@ -384,6 +384,9 @@ type ExampleReplayState = {
   label: string;
   fens: string[];
   lastMoves: Array<[Key, Key] | null>;
+  gameTree: MoveTree;
+  gameNodeIds: string[];
+  startPly: number;
   currentIndex: number;
   playing: boolean;
 };
@@ -7331,6 +7334,29 @@ function App() {
     setExampleReplayLoadingId(null);
   };
 
+  const openExampleReplayInMoves = () => {
+    if (!exampleReplay || exampleReplay.side !== activeSide) return;
+    const currentTree = trees[activeSide];
+    const currentSelectedId = selectedNodeBySide[activeSide] ?? currentTree.rootId;
+    setUndoStackBySide(prev => ({
+      ...prev,
+      [activeSide]: [...prev[activeSide], { tree: currentTree, selectedNodeId: currentSelectedId }].slice(-200),
+    }));
+    setActiveRepertoireIdBySide(prev => ({ ...prev, [activeSide]: null }));
+    setTrees(prev => ({ ...prev, [activeSide]: exampleReplay.gameTree }));
+    setSelectedNodeBySide(prev => ({
+      ...prev,
+      [activeSide]: exampleReplay.gameNodeIds[exampleReplay.startPly + exampleReplay.currentIndex],
+    }));
+    setAnalysisScratchPosition(null);
+    setGameAnalysisReport(null);
+    void idbSet(APP_GAME_ANALYSIS_REPORT_KEY, null).catch(() => setStatus('Game analysis save failed'));
+    setShowAnalysisReport(false);
+    setEngineRunning(false);
+    quitExampleReplay();
+    setPortraitTab('moves');
+  };
+
   useEffect(() => {
     if (!exampleReplay || exampleReplay.side !== activeSide || !exampleReplay.playing) return;
     if (exampleReplay.currentIndex >= exampleReplay.fens.length - 1) {
@@ -7380,17 +7406,25 @@ function App() {
       const targetFen = fullBoardFen(explorerFen);
       const targetKey = positionFenKey(targetFen);
       const scanChess = fenToChess(gameStartFen);
+      const gameTree = createEmptyTree(activeSide);
+      gameTree.nodes[gameTree.rootId].fen = gameStartFen;
+      const gameNodeIds = [gameTree.rootId];
       const replayMovesUci: string[] = [];
       let foundTarget = false;
+      let startPly = 0;
 
       for (const move of verboseMoves) {
-        if (positionFenKey(scanChess.fen()) === targetKey) foundTarget = true;
+        if (!foundTarget && positionFenKey(scanChess.fen()) === targetKey) {
+          foundTarget = true;
+          startPly = gameNodeIds.length - 1;
+        }
         if (foundTarget) replayMovesUci.push(uciFromMove(move));
-        scanChess.move({
+        const applied = scanChess.move({
           from: move.from,
           to: move.to,
           promotion: move.promotion as 'q' | 'r' | 'b' | 'n' | undefined,
         });
+        gameNodeIds.push(ensureChildNode(gameTree, gameNodeIds[gameNodeIds.length - 1], applied, scanChess));
       }
       if (!foundTarget && positionFenKey(scanChess.fen()) === targetKey) foundTarget = true;
       if (!foundTarget) throw new Error('This game does not contain the current position.');
@@ -7417,6 +7451,9 @@ function App() {
         label: playerText,
         fens,
         lastMoves,
+        gameTree,
+        gameNodeIds,
+        startPly,
         currentIndex: 0,
         playing: true,
       });
@@ -9522,6 +9559,8 @@ function App() {
                     >
                       <QuitIcon />
                     </button>
+                    <button type="button" className="replay-control-btn mode-icon-btn" onClick={openExampleReplayInMoves}
+                      aria-label="Open game in Moves" title="Open game in Moves"><MoveIcon /></button>
                   </>
                 )}
                 {!isTrainingActive && !isExampleReplayActive && (
@@ -9876,6 +9915,8 @@ function App() {
                         >
                           <QuitIcon />
                         </button>
+                        <button type="button" className="replay-control-btn mode-icon-btn" onClick={openExampleReplayInMoves}
+                          aria-label="Open game in Moves" title="Open game in Moves"><MoveIcon /></button>
                         {exampleReplay?.label && <span className="status replay-label">{exampleReplay.label}</span>}
                       </>
                     ) : (
