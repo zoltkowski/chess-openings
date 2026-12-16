@@ -26,7 +26,7 @@ function moduleUrl(file) {
   });
   const result = url(source); compiled.set(file, result); return result;
 }
-const { pawnPlacement, toggleNullMove, appendVariationMove, variationPosition, undoVariationMove } =
+const { pawnPlacement, toggleNullMove, appendVariationMove, variationPosition, undoVariationMove, threatPositionFen } =
   await import(moduleUrl('src/boardTools.ts'));
 {
   const chess = new Chess();
@@ -34,6 +34,8 @@ const { pawnPlacement, toggleNullMove, appendVariationMove, variationPosition, u
   assert.equal(pawnPlacement(start), '8/pppppppp/8/8/8/8/PPPPPPPP/8');
   const pass = toggleNullMove(start, null);
   assert.equal(pass.fen, start.replace(' w KQkq - 0 1', ' b KQkq - 1 1'));
+  assert.equal(threatPositionFen(start), pass.fen);
+  assert.equal(threatPositionFen(pass.fen), start.replace(' w KQkq - 0 1', ' w KQkq - 2 2'));
   assert.equal(pass.lastMove, null);
   assert.equal(toggleNullMove(pass.fen, pass), null);
   const reply = appendVariationMove(pass, new Chess(pass.fen).move('e5'));
@@ -55,12 +57,55 @@ const { pawnPlacement, toggleNullMove, appendVariationMove, variationPosition, u
   assert.equal(pawnPlacement(origin.fen), '8/1pp1pppp/8/p2pP3/8/8/PPPP1PPP/8');
   const passed = toggleNullMove(origin.fen, origin);
   assert.match(passed.fen, / b KQkq - 1 3$/);
+  assert.equal(threatPositionFen(origin.fen), passed.fen, 'threats expire en passant and retain castling');
+  assert.equal(chess.fen(), origin.fen, 'threats leave the board and en passant right intact');
   assert.equal(toggleNullMove(passed.fen, passed), origin, 'restore preview, clocks and en passant');
   chess.move('exd6');
   chess.move('Qxd6');
   chess.move('Bb5+');
   assert(chess.isCheck());
+  assert.equal(threatPositionFen(chess.fen()), null);
   assert.throws(() => toggleNullMove(chess.fen(), null), /check/i);
+}
+// Analysis remembers the explored branch without promoting it to the main line.
+{
+  const { buildMoveLine } = await import(moduleUrl('src/repertoireMoves.ts'));
+  const root = { id: 'root', parentId: null, fen: new Chess().fen(), moveSan: null, moveUci: null, children: [] };
+  const nodes = { root };
+  const add = (parent, san) => {
+    const move = new Chess(parent.fen).move(san);
+    parent.children.push(san);
+    return nodes[san] = { id: san, parentId: parent.id, fen: move.after, moveSan: san, moveUci: move.lan, children: [] };
+  };
+  const e4 = add(root, 'e4');
+  const e5 = add(e4, 'e5');
+  const bc4 = add(e5, 'Bc4');
+  const c5 = add(e4, 'c5');
+  const nf3 = add(c5, 'Nf3');
+  const nc3 = add(c5, 'Nc3');
+  const nc6 = add(nc3, 'Nc6');
+  const tree = { rootId: root.id, nodes, nextId: 8 };
+  const original = structuredClone(tree);
+  const main = [root, e4, e5, bc4];
+  assert.deepEqual(buildMoveLine(tree), main);
+  const prefix = [root, e4, c5, nc3];
+  const branch = buildMoveLine(tree, prefix, main);
+  assert.deepEqual(branch, [...prefix, nc6], 'a nested selection continues from its own position');
+  const back = buildMoveLine(tree, [root, e4], branch);
+  assert.deepEqual(back, branch, 'rewinding across both forks keeps the current variation');
+  assert.deepEqual(buildMoveLine(tree, back.slice(0, 3), back), branch, 'forward revisits the nested variation');
+  assert.deepEqual(buildMoveLine(tree, [root, e4, e5], branch), main, 'switching siblings drops the unrelated continuation');
+
+  const earlier = { ...tree, nodes: { ...nodes, c5: { ...c5, children: [nf3.id] } } };
+  delete earlier.nodes.Nc3;
+  delete earlier.nodes.Nc6;
+  const earlierPrefix = [root, e4, earlier.nodes.c5];
+  assert.deepEqual(buildMoveLine(earlier, earlierPrefix, branch), [...earlierPrefix, nf3], 'deleting a branch falls back to main');
+  const replacement = new Chess(c5.fen).move('d4');
+  const reused = { ...tree, nodes: { ...earlier.nodes, c5, Nc3: { ...nc3, moveSan: 'd4', moveUci: replacement.lan,
+    fen: replacement.after, children: [] } } };
+  assert.deepEqual(buildMoveLine(reused, [root, e4], branch), [root, e4, c5, nf3], 'after undo, a recycled ID is a different move');
+  assert.deepEqual(tree, original, 'following branches preserves sibling order and the original nodes');
 }
 const { classifyRatingSignal, compareMaiaLevels } = await import(moduleUrl('src/analysis/performanceModel.ts'));
 const { moveLoss, buildReport } = await import(moduleUrl('src/analysis/reportModel.ts'));

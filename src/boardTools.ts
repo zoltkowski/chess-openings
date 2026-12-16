@@ -69,3 +69,10 @@ export function toggleNullMove(fen: string, position: AnalysisScratchPosition | 
   if (position?.nullVariation && !position.lastMove) return undoVariationMove(position.nullVariation);
   return appendVariationMove(position, new Chess(fen).move(null));
 }
+
+// Threats use a fresh, one-ply pass, even when viewing a null-move variation.
+// The engine must never receive a position with the inactive king in check.
+export function threatPositionFen(fen: string): string | null {
+  const chess = new Chess(fen);
+  return chess.isCheck() ? null : chess.move(null).after;
+}

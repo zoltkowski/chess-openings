@@ -32,6 +32,23 @@ export function mainMoveId(tree: MoveTree, parent: MoveNode) {
   return children.find(id => !tree.nodes[id].inactiveStatus) ?? children[0];
 }
 
+// Back and Forward should follow the variation the player was exploring without
+// reordering siblings. Only reuse nodes still present in this exact tree, since
+// loading a different game or undoing a move can recycle node IDs.
+export function buildMoveLine(tree: MoveTree, prefix: MoveNode[] = [tree.nodes[tree.rootId]], previous: MoveNode[] = []) {
+  const line = [...prefix];
+  let parent = line.at(-1);
+  while (parent?.children.length) {
+    const preferred = previous[line.length];
+    const nextId = preferred?.parentId === parent.id && tree.nodes[preferred.id] === preferred
+      ? preferred.id : mainMoveId(tree, parent);
+    if (!nextId) break;
+    parent = tree.nodes[nextId];
+    line.push(parent);
+  }
+  return line;
+}
+
 export function repertoireMoveStatus(tree: MoveTree, parent: MoveNode, move: MoveNode): RepertoireMoveStatus {
   if (move.id === mainMoveId(tree, parent)) return 'main';
   return move.inactiveStatus ?? 'alternative';

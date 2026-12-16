@@ -728,6 +728,7 @@ select {
   cursor: crosshair;
 }
 
+.branch-entry-head,
 .null-variation-head {
   display: flex;
   align-items: center;
@@ -736,6 +737,7 @@ select {
   min-height: 2.4em;
 }
 
+.branch-entry-head button,
 .null-variation-head button {
   min-height: 2.25rem;
 }
@@ -1124,6 +1126,24 @@ select {
 .tree-option-btn {
   min-width: 3rem;
   padding: 0.28rem 0.45rem;
+}
+
+.analysis-continuations {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding: 0.25rem 0;
+  white-space: nowrap;
+}
+
+.analysis-continuations .fork-label {
+  padding-top: 0.45rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.analysis-continuations .tree-option-btn[aria-pressed="true"] {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
 }
 
 .tree-delete-popup-backdrop {
@@ -1766,6 +1786,31 @@ span.engine-pv-move {
 }
 
 .train-options-btn { touch-action: manipulation; }
+
+/* Occupies the same space as the two training controls in the portrait tab bar. */
+.show-threats-btn {
+  --move-control-width: 5.4rem;
+  line-height: 1.1;
+}
+
+.portrait-tabbar > button.show-threats-btn {
+  width: var(--move-control-width);
+  min-width: var(--move-control-width);
+  font-size: 0.82rem;
+}
+
+.app .show-threats-btn[aria-pressed="true"] {
+  color: #b91c1c;
+  background: #fee2e2;
+  border-color: #ef4444;
+}
+
+.app.theme-dark .show-threats-btn[aria-pressed="true"] {
+  color: #fecaca;
+  background: #7f1d1d;
+  border-color: #f87171;
+}
+
 .training-position-stats {
   margin: 0.1rem 0 0.35rem;
   display: grid;
@@ -2379,9 +2424,46 @@ span.engine-pv-move {
   gap: 0.3rem;
 }
 
+.repertoire-list-modal,
+.new-repertoire-modal {
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.repertoire-list-modal {
+  width: min(34rem, calc(100vw - 2rem));
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.repertoire-list-modal small {
+  margin-top: 0.4rem;
+}
+
+.repertoire-list-modal .card-head h2,
+.new-repertoire-modal .card-head h2 {
+  font-size: 1.1rem;
+}
+
+.repertoire-list-modal .card-head button {
+  white-space: nowrap;
+}
+
+.repertoire-list-modal button,
+.new-repertoire-modal button {
+  min-height: 2.5rem;
+}
+
+.repertoire-list-modal .options-grid {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
 .repertoire-list {
   display: grid;
   gap: 0.35rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .repertoire-list > button {
@@ -2395,9 +2477,55 @@ span.engine-pv-move {
   align-items: center;
 }
 
+.repertoire-row:has(.repertoire-edit-btn) {
+  grid-template-columns: minmax(0, 1fr) repeat(4, auto);
+}
+
+.repertoire-row:has(input) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.app .repertoire-row .repertoire-edit-btn[aria-pressed="true"] {
+  border-color: #ef4444;
+  font-weight: 700;
+}
+
 .repertoire-row > button:first-child {
   text-align: left;
   overflow-wrap: anywhere;
+}
+
+.repertoire-row input {
+  min-width: 0;
+}
+
+.repertoire-activation-btn .ai-switch {
+  display: none;
+}
+
+@media (max-width: 25rem) {
+  .repertoire-list-modal {
+    padding: 0.6rem;
+  }
+
+  .repertoire-row button {
+    padding: 0.2rem 0.3rem;
+    min-width: 2.25rem;
+    font-size: 0.875rem;
+    line-height: 1.15;
+  }
+
+  .repertoire-row .repertoire-activation-btn {
+    padding-inline: 0;
+  }
+
+  .repertoire-activation-btn > span:first-child {
+    display: none;
+  }
+
+  .repertoire-activation-btn .ai-switch {
+    display: flex;
+  }
 }
 
 .repertoire-inactive-name {
