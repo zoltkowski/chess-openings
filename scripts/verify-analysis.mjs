@@ -26,6 +26,42 @@ function moduleUrl(file) {
   });
   const result = url(source); compiled.set(file, result); return result;
 }
+const { pawnPlacement, toggleNullMove, appendVariationMove, variationPosition, undoVariationMove } =
+  await import(moduleUrl('src/boardTools.ts'));
+{
+  const chess = new Chess();
+  const start = chess.fen();
+  assert.equal(pawnPlacement(start), '8/pppppppp/8/8/8/8/PPPPPPPP/8');
+  const pass = toggleNullMove(start, null);
+  assert.equal(pass.fen, start.replace(' w KQkq - 0 1', ' b KQkq - 1 1'));
+  assert.equal(pass.lastMove, null);
+  assert.equal(toggleNullMove(pass.fen, pass), null);
+  const reply = appendVariationMove(pass, new Chess(pass.fen).move('e5'));
+  assert.deepEqual(reply.lastMove, ['e7', 'e5']);
+  const later = toggleNullMove(reply.fen, reply);
+  assert.deepEqual(later.nullVariation.moves.map(m => m.san), ['--', 'e5', '--']);
+  assert.deepEqual(toggleNullMove(later.fen, later), reply);
+  assert.equal(variationPosition(later.nullVariation, 0).fen, pass.fen);
+  assert.deepEqual(undoVariationMove(reply.nullVariation), pass);
+  const continued = appendVariationMove(reply, new Chess(reply.fen).move('e4'));
+  const rewound = variationPosition(continued.nullVariation, 1);
+  const alternate = toggleNullMove(rewound.fen, rewound);
+  assert.deepEqual(toggleNullMove(alternate.fen, alternate), rewound, 'cancel restores the existing continuation');
+  assert.equal(chess.fen(), start, 'the original game is untouched');
+
+  for (const move of ['e4', 'a5', 'e5', 'd5']) chess.move(move);
+  const origin = { fen: chess.fen(), lastMove: ['d7', 'd5'], playerMoves: ['d7d5'] };
+  assert.match(origin.fen, / w KQkq d6 0 3$/);
+  assert.equal(pawnPlacement(origin.fen), '8/1pp1pppp/8/p2pP3/8/8/PPPP1PPP/8');
+  const passed = toggleNullMove(origin.fen, origin);
+  assert.match(passed.fen, / b KQkq - 1 3$/);
+  assert.equal(toggleNullMove(passed.fen, passed), origin, 'restore preview, clocks and en passant');
+  chess.move('exd6');
+  chess.move('Qxd6');
+  chess.move('Bb5+');
+  assert(chess.isCheck());
+  assert.throws(() => toggleNullMove(chess.fen(), null), /check/i);
+}
 const { classifyRatingSignal, compareMaiaLevels } = await import(moduleUrl('src/analysis/performanceModel.ts'));
 const { moveLoss, buildReport } = await import(moduleUrl('src/analysis/reportModel.ts'));
 const { playerScoreForWhite } = await import(moduleUrl('src/analysis/playerRepertoire.ts'));

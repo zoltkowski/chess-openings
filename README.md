@@ -4,6 +4,19 @@ React + Vite web app for opening preparation and training.
 
 ## https://chess-openings.pages.dev/
 
+## Board tools
+
+Open **Options → Board** to try either view. Browser Back and Escape close
+the topmost menu without changing the position.
+
+- **Pawn structure** hides all pieces except pawns. Select it again to show
+  the full board. Move legality and engine analysis always use the full position.
+- **Null move** passes the turn and marks the move in red as `--`. Select
+  **Undo null move** immediately to restore the previous position, including
+  any en passant right. You can also play on and use **Return** to leave the
+  temporary line. It stays out of saved repertoires, PGN and game reports.
+  You cannot pass while in check.
+
 ## Local Development
 
 ```bash
@@ -55,7 +68,7 @@ npx wrangler pages deploy dist
 ## Local data and manual backups
 
 The app saves repertoires, settings, and training progress in the browser. Use
-**Options → Save backup** to export a JSON copy, then **Options → Restore backup**
+**Options → Database → Save backup** to export a JSON copy, then **Restore backup**
 to load that copy on another device. Restore replaces the corresponding local
 data and reloads the app.
 

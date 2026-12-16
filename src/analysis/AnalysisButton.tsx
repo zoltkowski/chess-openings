@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { ModalBackdrop } from '../ModalBackdrop';
 import { AnalysisContextEditor, type AnalysisContext } from './AnalysisContextEditor';
 import './AnalysisButton.css';
 
@@ -75,7 +76,6 @@ export function AnalysisButton({ onQuick, onDeep, onReport, benchmark, onBenchma
     if (!open) return;
     closeRef.current?.focus();
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); close(); return; }
       if (event.key !== 'Tab') return;
       const dialog = document.querySelector<HTMLElement>('.analysis-button-dialog');
       const items = dialog ? [...dialog.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((el) => !el.hasAttribute('disabled')) : [];
@@ -93,13 +93,13 @@ export function AnalysisButton({ onQuick, onDeep, onReport, benchmark, onBenchma
   const triggerLabel = running ? 'Stop analysis' : onReport ? 'Open game analysis report; hold for options' : 'Analysis options';
   return <>
     <button ref={triggerRef} type="button" className={triggerClassName} title={triggerLabel} aria-label={triggerLabel} aria-haspopup="dialog" disabled={disabled} onPointerDown={startPress} onPointerMove={movePress} onPointerUp={finishPress} onPointerCancel={cancelPress} onPointerLeave={cancelPress} onContextMenu={(event) => { event.preventDefault(); if (!running && !disabled) { longPressRef.current = true; suppressClickRef.current = true; setOpen(true); } }} onKeyDown={handleKeyDown} onClick={(event) => { if (longPressRef.current || suppressClickRef.current) { longPressRef.current = false; suppressClickRef.current = false; event.preventDefault(); return; } if (running) onQuick(); else if (onReport) onReport(); else setOpen(true); }}>{children}</button>
-    {open && createPortal(<div className={`modal-backdrop analysis-button-backdrop${dark ? ' analysis-button-dark' : ''}`} onClick={close}>
+    {open && createPortal(<ModalBackdrop className={`modal-backdrop analysis-button-backdrop${dark ? ' analysis-button-dark' : ''}`} onClose={close}>
       <section className="modal-card analysis-button-dialog" role="dialog" aria-modal="true" aria-labelledby="analysis-button-title" onClick={(event) => event.stopPropagation()}>
         <header className="analysis-button-header"><h2 id="analysis-button-title">Analyze game</h2><button ref={closeRef} type="button" className="analysis-button-close" aria-label="Close" onClick={close}>×</button></header>
         <div className="analysis-button-benchmark"><label htmlFor="analysis-benchmark">Maia benchmark <output>{benchmark}</output></label><input id="analysis-benchmark" type="range" min="1100" max="3000" step="100" value={benchmark} onChange={(event) => onBenchmarkChange(Number(event.currentTarget.value))} /><p>Reference strength used to compare human choices; not estimated Elo</p></div>
         {context && onContextChange && <AnalysisContextEditor value={context} onChange={onContextChange} />}
         <div className="analysis-button-actions"><button type="button" onClick={() => choose(onQuick)}>Quick<span>Faster review of key decisions</span></button><button type="button" onClick={() => choose(onDeep)}>More detail<span>Most non-obvious decisions · wider Elo profiles · verified human alternatives</span></button></div>
       </section>
-    </div>, document.body)}
+    </ModalBackdrop>, document.body)}
   </>;
 }

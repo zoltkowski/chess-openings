@@ -14,6 +14,8 @@ import {
   type TouchEvent,
 } from 'react';
 import { Chess, type Move } from 'chess.js';
+import { appendVariationMove, pawnPlacement, toggleNullMove, undoVariationMove, variationPosition,
+  type AnalysisScratchPosition } from './boardTools';
 import { Chessground } from '@lichess-org/chessground';
 import type { Api as ChessgroundApi } from '@lichess-org/chessground/api';
 import type { Key } from '@lichess-org/chessground/types';
@@ -39,6 +41,8 @@ import { useMaiaPopularity } from './useMaiaPopularity';
 import { PlayerRepertoireTable, type PlayerMoveRow } from './analysis/PlayerRepertoireTable';
 import { LichessStatsBar } from './analysis/LichessStatsBar';
 import { CompactEngineArrowsButton } from './CompactEngineArrowsButton';
+import { ModalBackdrop } from './ModalBackdrop';
+import { watchMenuHistory } from './menuHistory';
 import { isTouchContextMenu, useLongPressAction, useLongPressMenu } from './useLongPressMenu';
 import { mainMoveId, repertoireMoveStatus, setRepertoireMoveStatus, trainingMoveIds,
   type BoardAnnotation, type MoveNode, type MoveTree, type RepertoireMoveStatus } from './repertoireMoves';
@@ -97,13 +101,6 @@ function cacheStartupTheme(theme: ThemeMode) {
     // The theme can still be restored from IndexedDB.
   }
 }
-
-type AnalysisScratchPosition = {
-  fen: string;
-  lastMove: [Key, Key] | null;
-  playerMoves?: string[];
-  enginePreview?: { previous: AnalysisScratchPosition | null; origin: AnalysisScratchPosition | null };
-};
 
 const REPERTOIRE_MOVE_LABELS: Record<RepertoireMoveStatus, string> = {
   main: 'Main move', alternative: 'Alternative', historical: 'Archived', experimental: 'Experiment',
@@ -1726,6 +1723,7 @@ function sanitizeSanToken(token: string) {
 }
 
 function ensureChildNode(tree: MoveTree, parentId: string, move: Move, chessAfterMove: Chess) {
+  if (move.san === '--') throw new Error('Null moves are only available in temporary analysis lines.');
   const parent = tree.nodes[parentId];
   if (!parent) return parentId;
 
@@ -1805,6 +1803,11 @@ function uciToMoveInput(uci: string) {
 
 function formatMovePrefix(chess: Chess) {
   return chess.turn() === 'w' ? `${chess.moveNumber()}.` : `${chess.moveNumber()}...`;
+}
+
+function inlineMovePrefix(fen: string, first: boolean) {
+  const [, turn, , , , number = '1'] = fullBoardFen(fen).split(' ');
+  return turn === 'w' ? `${number}.` : first ? `${number}...` : '';
 }
 
 function buildVariationTokens(tree: MoveTree, nodeId: string, chess: Chess): string[] {
@@ -2418,6 +2421,7 @@ function boardAnnotationShapes(annotations: BoardAnnotation[]): DrawShape[] {
 
 function Board(props: {
   fen: string;
+  pawnStructure?: boolean;
   orientation: 'white' | 'black';
   lastMove: [Key, Key] | undefined;
   arrows: DrawShape[];
@@ -2430,12 +2434,14 @@ function Board(props: {
   readOnly?: boolean;
   onMove: (orig: Key, dest: Key) => void;
 }) {
-  const { fen, orientation, lastMove, arrows, annotations, annotationTarget, drawing,
+  const { fen, pawnStructure, orientation, lastMove, arrows, annotations, annotationTarget, drawing,
     allowedMoveUcis, disableDrawing, onAnnotationsChange, readOnly, onMove } = props;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<ChessgroundApi | null>(null);
   const onMoveRef = useRef(onMove);
   const drawingGesture = useRef<{ pointerId: number; target: string; orig: Key; preview?: BoardAnnotation } | null>(null);
+  const legalDests = useMemo(() => buildDests(fen), [fen]);
+  const placement = useMemo(() => pawnStructure ? pawnPlacement(fullBoardFen(fen)) : fullBoardFen(fen), [fen, pawnStructure]);
 
   useEffect(() => {
     onMoveRef.current = onMove;
@@ -2466,18 +2472,21 @@ function Board(props: {
   }, []);
 
   useEffect(() => {
+    apiRef.current?.cancelMove();
+  }, [fen, pawnStructure]);
+
+  useEffect(() => {
     if (drawingGesture.current?.target !== annotationTarget) drawingGesture.current = null;
     const locked = readOnly || drawing;
     const preview = drawingGesture.current?.preview;
     const allowedMoves = allowedMoveUcis && new Set(allowedMoveUcis.map(uci => uci.slice(0, 4)));
-    const legalDests = buildDests(fen);
     const dests = allowedMoves
       ? new Map([...legalDests].map(([orig, targets]) =>
           [orig, targets.filter(dest => allowedMoves.has(`${orig}${dest}`))] as const)
           .filter(([, targets]) => targets.length > 0))
       : legalDests;
     apiRef.current?.set({
-      fen: fullBoardFen(fen),
+      fen: placement,
       orientation,
       coordinates: false,
       coordinatesOnSquares: false,
@@ -2489,7 +2498,7 @@ function Board(props: {
         free: false,
         dests: locked ? new Map() : dests,
         events: {
-          after: (orig, dest) => onMove(orig, dest),
+          after: (orig, dest) => onMoveRef.current(orig, dest),
         },
       },
       selectable: { enabled: !drawing },
@@ -2504,7 +2513,7 @@ function Board(props: {
       lastMove,
     });
   }, [fen, orientation, arrows, lastMove, readOnly, drawing, annotations, annotationTarget,
-    allowedMoveUcis, disableDrawing, onMove]);
+    allowedMoveUcis, disableDrawing, legalDests, placement]);
 
   const squareAtPointer = (event: PointerEvent<HTMLDivElement>) =>
     apiRef.current?.getKeyAtDomPos([event.clientX, event.clientY]);
@@ -2574,6 +2583,8 @@ function MaiaStatusView({ status }: { status: MaiaLoadingStatus | null }) {
 }
 
 function App() {
+  useLayoutEffect(watchMenuHistory, []);
+
   const initialLichessSource: LichessSource = 'lichess';
   const initialPlayerHandle = '';
   const initialLichessApiToken = '';
@@ -2620,6 +2631,8 @@ function App() {
     () => document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
   );
   const [isTempBoardFlipped, setIsTempBoardFlipped] = useState(false);
+  const [pawnStructure, setPawnStructure] = useState(false);
+  const togglePawnStructure = () => setPawnStructure(previous => !previous);
   const [, setStatus] = useState('Ready');
   const [engineDepth, setEngineDepth] = useState(initialEngineDepth);
   const [selectedEngine, setSelectedEngine] = useState<EngineChoice>(initialEngineChoice);
@@ -2736,6 +2749,16 @@ function App() {
   const [hasHydratedAppState, setHasHydratedAppState] = useState(false);
   const [storageLoadFailed, setStorageLoadFailed] = useState(false);
   const [isOptionsOpen, setIsOptionsOpen] = useState(false);
+  const optionsButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!isOptionsOpen) return;
+    const trigger = optionsButtonRef.current;
+    return () => {
+      if (document.activeElement === document.body && !document.querySelector('.modal-backdrop')) {
+        trigger?.focus({ preventScroll: true });
+      }
+    };
+  }, [isOptionsOpen]);
   const [analysisGameProgress, setAnalysisGameProgress] = useState<GameAnalysisProgress | null>(null);
   const analysisGameActiveRef = useRef(false);
   useEffect(() => {
@@ -2971,7 +2994,10 @@ function App() {
   const hasMistakeReviewNodes = repertoireReviewNodes.some(({ node }) => toTurnColor(node.fen) === activeSide);
   const hasOpponentReviewNodes = repertoireReviewNodes.some(({ node }) => toTurnColor(node.fen) !== activeSide);
   const analysisScratchFen = analysisScratchPosition?.fen ?? null;
-  const selectedBoardFen = analysisScratchFen ?? browseMistakePosition?.node.fen ?? browseOpponentPosition?.fen ?? selectedNode.fen;
+  const nullVariation = analysisScratchPosition?.nullVariation ?? analysisScratchPosition?.enginePreview?.origin?.nullVariation;
+  const canUseGameLine = !nullVariation;
+  const baseBoardFen = browseMistakePosition?.node.fen ?? browseOpponentPosition?.fen ?? selectedNode.fen;
+  const selectedBoardFen = analysisScratchFen ?? baseBoardFen;
   const suddenDeathReviewPosition = suddenDeathGameOver?.positions[suddenDeathGameOver.index];
   const suddenDeathReviewCommand = suddenDeathGameOver
     ? suddenDeathPositionCommand(suddenDeathGameOver.positions, suddenDeathGameOver.index)
@@ -3014,7 +3040,7 @@ function App() {
   const mainLineBookMoves = useMemo(() => findBookMovesForGame(mainLinePath, bookRepertoireIndex), [mainLinePath, bookRepertoireIndex]);
   const currentPathGameKey = path.map((node) => `${node.id}:${node.moveUci ?? ''}:${node.fen}`).join('|');
   const gameAnalysisReportMatchesLine = Boolean(
-    gameAnalysisReport &&
+    canUseGameLine && gameAnalysisReport &&
     gameAnalysisReport.side === activeSide &&
     gameAnalysisReport.gameKey === mainLinePath.map(node => `${node.id}:${node.moveUci ?? ''}:${node.fen}`).join('|') &&
     gameAnalysisReport.results.every(result => mainLineBookMoves.has(result.nodeId)
@@ -3029,7 +3055,7 @@ function App() {
   useEffect(() => {
     setAnalysisScratchPosition(null);
     setHoveredEngineMove(null);
-  }, [activeSide, selectedNode.id]);
+  }, [activeSide, activeRepertoireId, selectedNode.id, selectedNode.fen]);
 
   useEffect(() => {
     if (lichessSource !== 'player') {
@@ -3098,6 +3124,7 @@ function App() {
   }, [isBrowseMode, childNodes, browseMoveOptions, selectedNode.id, selectedNode.fen]);
 
   const repertoiresAtPosition = useMemo(() => {
+    if (!canUseGameLine) return [];
     const targetFenKey = positionFenKey(selectedNode.fen);
     return enabledRepertoiresBySide[boardOrientation]
       .filter((repertoire) => repertoireHasMoves(repertoire.tree))
@@ -3114,7 +3141,7 @@ function App() {
         if (!a.isActive && b.isActive) return 1;
         return a.name.localeCompare(b.name);
       });
-  }, [selectedNode.fen, enabledRepertoiresBySide, boardOrientation, activeSide, activeRepertoireIdBySide]);
+  }, [canUseGameLine, selectedNode.fen, enabledRepertoiresBySide, boardOrientation, activeSide, activeRepertoireIdBySide]);
 
   const lichessPlayer = playerHandle.trim().toLowerCase();
   const chessComPlayer = chessComHandle.trim().toLowerCase();
@@ -3158,7 +3185,7 @@ function App() {
     return 'https://explorer.lichess.ovh/' + source + '?' + params;
   }, [activeSide, dateRange, lichessSource, playerHandle, playerSpeeds, selectedModes, selectedRatings, selectedSpeeds]);
 
-  const explorerFen = lichessSource === 'player' ? selectedBoardFen : browseOpponentPosition?.fen ?? selectedNode.fen;
+  const explorerFen = lichessSource === 'player' || nullVariation ? selectedBoardFen : browseOpponentPosition?.fen ?? selectedNode.fen;
   const explorerUrl = getExplorerUrl(explorerFen);
   const explorerRequestKey = JSON.stringify([explorerUrl, lichessApiToken]);
   const isPlayerExplorer = lichessSource === 'player';
@@ -3224,7 +3251,7 @@ function App() {
 
     const thresholdShare = lichessArrowThreshold / 100;
     const lichessArrows =
-      (!analysisScratchFen || isPlayerExplorer) && showLichessArrowsOnBoard && lichessTotal > 0
+      (!analysisScratchFen || isPlayerExplorer || nullVariation) && showLichessArrowsOnBoard && lichessTotal > 0
         ? (() => {
             const explorerMoves = isPlayerExplorer ? playerExplorerPositionMoves : (explorerData?.moves ?? [])
               .filter(move => !opponentFindingOnBoard || opponentFindingOnBoard.moves.has(move.uci));
@@ -3324,6 +3351,7 @@ function App() {
     stockfishArrowsVisible,
     showLichessOnTreeMoves,
     analysisScratchFen,
+    nullVariation,
   ]);
 
   const lastMove = parseUciMove(selectedNode.moveUci);
@@ -4900,7 +4928,7 @@ function App() {
   };
 
   const analyzeCurrentGame = async (deep = false) => {
-    if (!isBrowseMode || isTrainingActive || isSuddenDeathActive || suddenDeathGameOver || isExampleReplayActive || isTreeEvalRunning || playerAssessmentJobRef.current) return;
+    if (!canUseGameLine || !isBrowseMode || isTrainingActive || isSuddenDeathActive || suddenDeathGameOver || isExampleReplayActive || isTreeEvalRunning || playerAssessmentJobRef.current) return;
     if (analysisGameProgress) {
       analysisGameCancelRef.current = true;
       analysisReviewAbortRef.current?.abort();
@@ -5536,6 +5564,8 @@ function App() {
     });
     const rootNodeId = excludedMoveIndex > 0 ? path[excludedMoveIndex - 1].id : entryNodeId;
     clearSuddenDeathRuntime();
+    setAnalysisScratchPosition(null);
+    setHoveredEngineMove(null);
     setSuddenDeathGameOver(null);
     setTrainingSession({
       side,
@@ -5619,6 +5649,8 @@ function App() {
     const side = activeSide;
     const rootNodeId = selectedNode.id;
     clearSuddenDeathRuntime();
+    setAnalysisScratchPosition(null);
+    setHoveredEngineMove(null);
     setSuddenDeathGameOver(null);
     const nextSession: TrainingSession = {
       side,
@@ -5806,7 +5838,7 @@ function App() {
     const currentTree = trees[activeSide];
     const currentSelectedId = selectedNodeBySide[activeSide] ?? currentTree.rootId;
     const currentNode = currentTree.nodes[currentSelectedId] ?? currentTree.nodes[currentTree.rootId];
-    if (isReadOnlyRepertoire && !currentNode.children.some(id =>
+    if (isReadOnlyRepertoire && !nullVariation && !currentNode.children.some(id =>
       currentTree.nodes[id]?.moveUci === `${orig}${dest}${promotion === 'q' ? '' : promotion}` ||
       currentTree.nodes[id]?.moveUci === `${orig}${dest}${promotion}`)) return;
     const reviewBoard = Boolean(reviewPositionOnBoard || opponentFindingOnBoard);
@@ -5815,9 +5847,13 @@ function App() {
       : currentNode.fen);
     const chess = round?.chess ?? fenToChess(moveSourceFen);
     const movePrefix = round ? formatMovePrefix(chess) : '';
-    const move = chess.move({ from: orig, to: dest, promotion });
-
-    if (!move) return;
+    let move: Move;
+    try {
+      move = chess.move({ from: orig, to: dest, promotion });
+    } catch {
+      // A suggestion can be from the previous position if the side just changed.
+      return;
+    }
 
     if (!engineRunning) {
       const followsStockfishLine = selectedEngine === 'stockfish' && engineLines.some(line => {
@@ -5840,6 +5876,10 @@ function App() {
     if (!round && !isTrainingActive && (analysisScratchPosition || reviewBoard)) {
       if (analysisScratchPosition?.enginePreview) {
         openEnginePreview({ fen: chess.fen(), lastMove: [move.from as Key, move.to as Key] });
+        return;
+      }
+      if (analysisScratchPosition?.nullVariation) {
+        setAnalysisScratchPosition(appendVariationMove(analysisScratchPosition, move));
         return;
       }
       setAnalysisScratchPosition({
@@ -6095,7 +6135,12 @@ function App() {
   };
 
   const playPlayerMove = (uci: string) => {
-    if (trainingSession || suddenDeathGameOver || isExampleReplayActive || isTreeEvalRunning || isReadOnlyRepertoire) return;
+    if (trainingSession || suddenDeathGameOver || isExampleReplayActive || isTreeEvalRunning) return;
+    if (nullVariation) {
+      playSuggestedMove(uci);
+      return;
+    }
+    if (isReadOnlyRepertoire) return;
     const chess = fenToChess(selectedBoardFen);
     try {
       const move = chess.move(uci);
@@ -6116,7 +6161,7 @@ function App() {
       setAnalysisScratchPosition(null);
       return;
     }
-    const chess = fenToChess(browseMistakePosition?.node.fen ?? browseOpponentPosition?.fen ?? selectedNode.fen);
+    const chess = fenToChess(baseBoardFen);
     for (const uci of moves) chess.move(uci);
     setAnalysisScratchPosition({ fen: chess.fen(), lastMove: parseUciMove(moves.at(-1) ?? null) ?? null, playerMoves: moves });
   };
@@ -6471,7 +6516,7 @@ function App() {
   };
 
   const saveCurrentGamePgn = async () => {
-    if (isBackupIoRunning || mainLinePath.length < 2) return;
+    if (!canUseGameLine || isBackupIoRunning || mainLinePath.length < 2) return;
     setIsBackupIoRunning(true);
     try {
       await savePgn(exportGameToPgn(tree, boardOrientation, playerHandle), 'game.pgn');
@@ -6764,6 +6809,7 @@ function App() {
     setSelectedNodeBySide({ white: whiteTree.rootId, black: blackTree.rootId });
     setUndoStackBySide({ white: [], black: [] });
     setTrainingSession(null);
+    setAnalysisScratchPosition(null);
     setIsOptionsOpen(false);
   };
 
@@ -7084,7 +7130,7 @@ function App() {
   };
 
   const openInLichessAnalysis = () => {
-    const fen = selectedNode.fen === START_FEN ? new Chess().fen() : selectedNode.fen;
+    const fen = fullBoardFen(boardFen);
     const fenPath = fen.replace(/ /g, '_');
     const encodedFenPath = encodeURIComponent(fenPath).replace(/%2F/g, '/');
     const url = `https://lichess.org/analysis/${encodedFenPath}?color=${boardOrientation}`;
@@ -7108,7 +7154,7 @@ function App() {
   };
 
   const shareFen = async () => {
-    const fen = selectedNode.fen === START_FEN ? new Chess().fen() : selectedNode.fen;
+    const fen = fullBoardFen(boardFen);
     const payload = {
       title: 'Chess position (FEN)',
       text: fen,
@@ -7237,8 +7283,9 @@ function App() {
     return [{ orig, dest, brush: 'green' }];
   }, [isTrainingActive, trainingSession]);
   const canGoBack = suddenDeathGameOver ? suddenDeathGameOver.index > 0
-    : Boolean(analysisScratchPosition?.enginePreview || analysisScratchPosition?.playerMoves?.length || selectedNode.parentId);
-  const backTitle = suddenDeathGameOver || analysisScratchPosition?.enginePreview ? 'Back (long press: original position)' : null;
+    : Boolean(nullVariation || analysisScratchPosition?.enginePreview || analysisScratchPosition?.playerMoves?.length || selectedNode.parentId);
+  const backTitle = suddenDeathGameOver || nullVariation || analysisScratchPosition?.enginePreview
+    ? 'Back (long press: original position)' : null;
   const isEngineEnabled = engineRunning;
   const canToggleMaiaArrows = maiaLoaded && engineRunning;
   const canToggleStockfishArrows = stockfishLoaded && engineRunning;
@@ -7361,6 +7408,28 @@ function App() {
   });
   const hasLichessExampleGames = lichessTopGames.length > 0 || lichessRecentGames.length > 0;
   const isExampleReplayActive = Boolean(exampleReplay && exampleReplay.side === activeSide);
+
+  const nullMoveActive = Boolean(analysisScratchPosition?.nullVariation && !analysisScratchPosition.lastMove);
+  const nullMoveDisabledReason = trainingSession || suddenDeathGameOver ? 'Finish training before trying a null move.'
+    : isExampleReplayActive ? 'Close the game replay before trying a null move.'
+    : isTreeEvalRunning || isGameReviewRunning ? 'Wait for analysis to finish.'
+    : isOptionsOpen && !nullMoveActive && fenToChess(boardFen).isCheck() ? 'You cannot pass while in check.'
+    : undefined;
+  const canPlayNullMove = !nullMoveDisabledReason;
+
+  const showVariationPosition = (position: AnalysisScratchPosition | null) => {
+    setHoveredEngineMove(null);
+    if (fullBoardFen(position?.fen ?? baseBoardFen) !== maiaPositionFen) {
+      setEngineLines([]);
+      lineCacheRef.current = new Map();
+    }
+    setAnalysisScratchPosition(position);
+  };
+
+  const playNullMove = () => {
+    if (!canPlayNullMove) return;
+    showVariationPosition(toggleNullMove(fullBoardFen(boardFen), analysisScratchPosition));
+  };
 
   const setExampleReplayPlaying = (playing: boolean) => {
     setExampleReplay((prev) => (prev ? { ...prev, playing } : prev));
@@ -7539,10 +7608,17 @@ function App() {
       detail: `${lastPlayed} · Recent ${frequencyIn(move.recent, reviewPosition.recentGames)} · Earlier ${frequencyIn(move.earlier, reviewPosition.earlierGames)}`,
     };
   }) ?? [];
-  const displayedMovePath = isBrowseMode && !isTrainingActive ? mainLinePath : path;
+  // Keep the original continuation intact. A variation started from a preview
+  // has its own starting position, so don't attach it to unrelated game moves.
+  const displayedMovePath = useMemo(() => {
+    if (nullVariation) return nullVariation.moves[0].before === fullBoardFen(selectedNode.fen) ? path : [];
+    return isBrowseMode && !isTrainingActive ? mainLinePath : path;
+  }, [nullVariation, selectedNode.fen, path, isBrowseMode, isTrainingActive, mainLinePath]);
   const selectedMoveIndex = displayedMovePath.findIndex((node) => node.id === selectedNode.id);
-  const canGoForward = isBrowseMode && !isTrainingActive && !isSuddenDeathActive &&
-    selectedMoveIndex >= 0 && selectedMoveIndex < displayedMovePath.length - 1;
+  const canGoForward = nullVariation
+    ? nullVariation.index < nullVariation.moves.length - 1
+    : isBrowseMode && !isTrainingActive && !isSuddenDeathActive &&
+      selectedMoveIndex >= 0 && selectedMoveIndex < displayedMovePath.length - 1;
   useLayoutEffect(() => {
     const row = moveToolbarRef.current;
     const group = movesArrowGroupRef.current;
@@ -7637,8 +7713,7 @@ function App() {
         return {
         id: node.id,
         san: toFigurineSan(node.moveSan ?? ''),
-        prefix: fenToChess(displayedMovePath[index].fen).turn() === 'w' || index === 0
-          ? formatMovePrefix(fenToChess(displayedMovePath[index].fen)) : '',
+        prefix: inlineMovePrefix(displayedMovePath[index].fen, index === 0),
         hasAlternatives: (node.children?.length ?? 0) > 1,
         moveStatus: getMoveStatus(node),
         comment: node.comment,
@@ -7647,13 +7722,13 @@ function App() {
         annotationTitle,
         categoryClass,
         maiaBaselineTag: result?.maiaBaselineTag ?? null,
-        selected: selectedNode.id === node.id,
+        selected: canUseGameLine && selectedNode.id === node.id,
       };
       }),
-    [displayedMovePath, displayedBookMoves, gameAnalysisReportMatchesLine, gameAnalysisReport, selectedNode.id, repertoireDeviations, getMoveStatus],
+    [displayedMovePath, displayedBookMoves, gameAnalysisReportMatchesLine, gameAnalysisReport, selectedNode.id, canUseGameLine, repertoireDeviations, getMoveStatus],
   );
   useLayoutEffect(() => {
-    if (!isBrowseMode || isTrainingActive || analysisGameProgress) return;
+    if ((!isBrowseMode && !nullVariation) || isTrainingActive || analysisGameProgress) return;
     const container = moveNotationRef.current;
     if (!container) return;
 
@@ -7691,7 +7766,7 @@ function App() {
     observer.observe(container);
     if (container.firstElementChild) observer.observe(container.firstElementChild);
     return () => observer.disconnect();
-  }, [isBrowseMode, isTrainingActive, analysisGameProgress, inlineMoves, selectedNode.id, tree.rootId]);
+  }, [isBrowseMode, isTrainingActive, analysisGameProgress, inlineMoves, selectedNode.id, tree.rootId, nullVariation]);
 
   const selectedReportResult = isBrowseMode && gameAnalysisReportMatchesLine
     ? gameAnalysisReport?.results.find((result) => result.nodeId === selectedNode.id) ?? null
@@ -7708,6 +7783,7 @@ function App() {
     : null;
 
   const optionRows = useMemo(() => {
+    if (!canUseGameLine) return [];
     if (isBrowseMode) {
       return browseMoveOptions.map((option) => ({
         node: {
@@ -7740,6 +7816,7 @@ function App() {
 
     return childNodes.map(node => ({ node, leaves: countLeaves(node.id), moveStatus: getMoveStatus(node) }));
   }, [
+    canUseGameLine,
     isBrowseMode,
     browseMoveOptions,
     selectedNode.id,
@@ -8581,6 +8658,10 @@ function App() {
       setAnalysisScratchPosition(analysisScratchPosition.enginePreview.previous);
       return;
     }
+    if (nullVariation) {
+      showVariationPosition(variationPosition(nullVariation, nullVariation.index - 1));
+      return;
+    }
     if (analysisScratchPosition?.playerMoves) {
       backPlayerPreview();
       return;
@@ -8589,6 +8670,10 @@ function App() {
   };
 
   const goBackToPreviousBranchMove = () => {
+    if (nullVariation) {
+      showVariationPosition(nullVariation.origin);
+      return;
+    }
     if (suddenDeathGameOver) {
       selectSuddenDeathPosition(0);
       return;
@@ -8638,7 +8723,7 @@ function App() {
         backLongPressHandledRef.current = true;
         backLongPressStageRef.current = 1;
         backLongPressActionRef.current(1);
-        if (!analysisScratchPosition?.enginePreview && !suddenDeathGameOver) scheduleBackLongPressStage();
+        if (!analysisScratchPosition?.enginePreview && !suddenDeathGameOver && !nullVariation) scheduleBackLongPressStage();
       }, 450);
       return;
     }
@@ -8684,6 +8769,10 @@ function App() {
 
   const goForward = (toEnd = false) => {
     if (!canGoForward || isTreeEvalRunning) return;
+    if (nullVariation) {
+      showVariationPosition(variationPosition(nullVariation, toEnd ? nullVariation.moves.length - 1 : nullVariation.index + 1));
+      return;
+    }
     const nextNode = displayedMovePath[toEnd ? displayedMovePath.length - 1 : selectedMoveIndex + 1];
     navigateToNode(activeSide, nextNode.id);
   };
@@ -8695,7 +8784,7 @@ function App() {
     }
   };
 
-  useEffect(() => clearForwardLongPress, [activeSide, selectedNode.id, tree, isTreeEvalRunning, canGoForward]);
+  useEffect(() => clearForwardLongPress, [activeSide, selectedNode.id, tree, isTreeEvalRunning, canGoForward, nullVariation]);
 
   const handleForwardPointerDown: PointerEventHandler<HTMLButtonElement> = (event) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
@@ -8795,6 +8884,11 @@ function App() {
 
   const undoNavigation = () => {
     if (isTrainingActive || isSuddenDeathActive) return;
+    if (nullVariation) {
+      const preview = analysisScratchPosition?.enginePreview;
+      showVariationPosition(preview ? preview.previous : undoVariationMove(nullVariation));
+      return;
+    }
     const stack = undoStackBySide[activeSide];
     if (stack.length === 0) return;
 
@@ -9199,7 +9293,7 @@ function App() {
         onChange={importBackupFile}
       />
 
-      <main className="layout" inert={reportIsOpen}>
+      <main className="layout" inert={reportIsOpen || isOptionsOpen}>
         <section className="left-panel">
           <div className={`board-row ${isTrainingActive ? 'training-mode' : ''}`}>
             {!isTrainingActive && <ExplorerPanel className={`lichess-panel card portrait-pane ${portraitTab === 'lichess' ? 'active' : ''}`}
@@ -9276,7 +9370,7 @@ function App() {
                     {reviewPositionOnBoard && (analysisScratchFen ? (
                       <div className="player-repertoire-controls">
                         <span>Preview</span>
-                        <button type="button" onClick={backPlayerPreview}>Back</button>
+                        <button type="button" onClick={nullVariation ? goBackOneMove : backPlayerPreview}>Back</button>
                         <button type="button" onClick={() => setAnalysisScratchPosition(null)}>Return</button>
                         {!isBrowseMode && analysisScratchPosition?.playerMoves?.length ? (
                           <button type="button" onClick={savePlayerLine}>Save line</button>
@@ -9546,10 +9640,20 @@ function App() {
             <div className="board-center">
               <div className="board-meta">
                 <div className="board-head-row">
-                  <div className={`opening-title ${!isBrowseMode ? (isEditingRepertoire ? 'editing-repertoire' : 'reviewing-repertoire') : ''}`} title={openingFullTitle}>
-                    {openingTitleContent}
-                  </div>
-                  <button className="hamburger-btn board-options-btn" aria-label="Options menu" onClick={() => setIsOptionsOpen(true)}>
+                  {nullVariation && !isExampleReplayActive ? (
+                    <div className="null-variation-head">
+                      <span role="status">Null move · {toTurnColor(boardFen) === 'white' ? 'White' : 'Black'} to move</span>
+                      <button type="button" aria-label="Exit null move line" onClick={() => showVariationPosition(nullVariation.origin)}>
+                        Return
+                      </button>
+                    </div>
+                  ) : (
+                    <div className={`opening-title ${!isBrowseMode ? (isEditingRepertoire ? 'editing-repertoire' : 'reviewing-repertoire') : ''}`} title={openingFullTitle}>
+                      {openingTitleContent}
+                    </div>
+                  )}
+                  <button ref={optionsButtonRef} className="hamburger-btn board-options-btn" aria-label="Options menu" aria-haspopup="dialog"
+                    aria-expanded={isOptionsOpen} onClick={() => setIsOptionsOpen(true)}>
                     &#9776;
                   </button>
                 </div>
@@ -9567,13 +9671,14 @@ function App() {
               </div>
               <Board
                 fen={boardPreview?.fen ?? boardFen}
+                pawnStructure={pawnStructure}
                 orientation={boardOrientation}
                 lastMove={boardPreview?.lastMove ?? boardLastMove}
                 arrows={boardPreview ? [] : trainingForActive ? trainingHintArrow : reviewArrows}
                 annotations={boardPreview ? [] : savedAnnotations}
                 annotationTarget={canAnnotateBoard && !boardPreview ? annotationTarget : undefined}
                 drawing={isDrawingAnnotations}
-                allowedMoveUcis={isReadOnlyRepertoire && !daily ? childNodes.map(node => node.moveUci).filter((uci): uci is string => Boolean(uci)) : undefined}
+                allowedMoveUcis={isReadOnlyRepertoire && !nullVariation && !daily ? childNodes.map(node => node.moveUci).filter((uci): uci is string => Boolean(uci)) : undefined}
                 disableDrawing={isReadOnlyRepertoire || Boolean(daily)}
                 onAnnotationsChange={saveAnnotations}
                 readOnly={Boolean((daily && !dailyPrompt) || suddenDeathGameOver || (isSuddenDeathActive && (suddenDeathThinking || toTurnColor(boardFen) !== activeSide)))}
@@ -10024,7 +10129,7 @@ function App() {
                           {!isDrawingAnnotations && <MoveIcon />}
                         </button>
                         <button type="button" className="mode-icon-btn" aria-label="Undo" title="Undo"
-                          onClick={undoNavigation} disabled={undoStackBySide[activeSide].length === 0}>
+                          onClick={undoNavigation} disabled={!nullVariation && undoStackBySide[activeSide].length === 0}>
                           <UndoIcon />
                         </button>
                         {renderForwardReviewButton('portrait-only')}
@@ -10059,8 +10164,8 @@ function App() {
                           title={[move.moveStatus && REPERTOIRE_MOVE_LABELS[move.moveStatus], move.annotationTitle,
                             move.missedInGames && 'You played outside this repertoire here', move.comment].filter(Boolean).join('\n') || undefined}
                           onClick={(event) => handleInlineMoveClick(move.id, event)}
-                          onContextMenu={(event) => openInlineMoveContextMenu(move.id, event)}
-                          onPointerDown={(event) => handleInlineMovePointerDown(move.id, event)}
+                          onContextMenu={(event) => nullVariation ? event.preventDefault() : openInlineMoveContextMenu(move.id, event)}
+                          onPointerDown={nullVariation ? undefined : (event) => handleInlineMovePointerDown(move.id, event)}
                           onPointerUp={handleInlineMovePointerEnd}
                           onPointerCancel={handleInlineMovePointerEnd}
                           onPointerLeave={handleInlineMovePointerEnd}
@@ -10078,6 +10183,21 @@ function App() {
                           )}
                         </button>
                       ))}
+                      {nullVariation?.moves.map((move, index) => {
+                        const selected = index === nullVariation.index;
+                        const prefix = inlineMovePrefix(move.before, index === 0 && !inlineMoves.length);
+                        return (
+                          <button key={index} type="button" ref={selected ? selectedMoveButtonRef : undefined}
+                            className={`move-inline-item ${move.lastMove ? '' : 'null-move'} ${selected ? 'analysis-selected' : ''}`}
+                            aria-current={selected ? 'step' : undefined}
+                            title={move.lastMove ? undefined : 'Null move'}
+                            aria-label={move.lastMove ? undefined : `${inlineMovePrefix(move.before, true)} Null move`}
+                            onClick={() => showVariationPosition(variationPosition(nullVariation, index))}>
+                            {prefix && <span className="move-inline-prefix">{prefix}</span>}
+                            <span>{toFigurineSan(move.san)}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                     {activeMoveComment}
                   </div>}
@@ -10186,11 +10306,9 @@ function App() {
       </main>
 
       {reportIsOpen && gameAnalysisReport && (practiceResult && practiceFen ? (
-        <div className="modal-backdrop game-analysis-backdrop exercise-backdrop" onClick={() => setPracticeNodeId(null)}>
+        <ModalBackdrop key="exercise" className="modal-backdrop game-analysis-backdrop exercise-backdrop" onClose={() => setPracticeNodeId(null)}>
           <div className="modal-card game-analysis-modal exercise-modal" role="dialog" aria-modal="true" aria-labelledby="game-analysis-title"
-            onClick={event => event.stopPropagation()} onKeyDown={event => {
-              if (event.key === 'Escape') setPracticeNodeId(null);
-            }}>
+            onClick={event => event.stopPropagation()}>
             <div className="game-analysis-modal-heading">
               <h3 id="game-analysis-title">Find the move</h3>
               <button type="button" autoFocus onClick={() => setPracticeNodeId(null)}>Back to report</button>
@@ -10199,11 +10317,11 @@ function App() {
               checkMove={(uci, signal) => checkReviewExercise(practiceResult, uci, signal)}
               onReview={() => openReviewedMove(practiceResult.nodeId)} />
           </div>
-        </div>
+        </ModalBackdrop>
       ) : (
-        <div className="modal-backdrop game-analysis-backdrop" onClick={closeReport}>
+        <ModalBackdrop key="report" className="modal-backdrop game-analysis-backdrop" onClose={closeReport}>
           <div className="modal-card game-analysis-modal" role="dialog" aria-modal="true" aria-labelledby="game-analysis-title"
-            onClick={event => event.stopPropagation()} onKeyDown={event => { if (event.key === 'Escape') closeReport(); }}>
+            onClick={event => event.stopPropagation()}>
             <div className="game-analysis-modal-heading">
               <h3 id="game-analysis-title">Game analysis</h3>
               <button type="button" autoFocus onClick={closeReport} aria-label="Close game analysis report">×</button>
@@ -10215,15 +10333,15 @@ function App() {
             {!analysisGameProgress && gameAnalysisReport.reviewMode !== 'deep' && gameAnalysisReport.results.some(result => result.status !== 'book') &&
               <div className="game-analysis-modal-actions"><button type="button" onClick={() => { void analyzeCurrentGame(true); }}>Review in more detail</button></div>}
           </div>
-        </div>
+        </ModalBackdrop>
       ))}
 
       {treeOptionDeletePopup && (
         <>
-          <div
+          <ModalBackdrop
             className="tree-delete-popup-backdrop"
-            onClick={() => {
-              if (!treeOptionDeletePopup) return;
+            onClose={() => setTreeOptionDeletePopup(null)}
+            onBackdropClick={() => {
               if (Date.now() - treeOptionDeletePopup.openedAt < 350) return;
               setTreeOptionDeletePopup(null);
             }}
@@ -10261,7 +10379,7 @@ function App() {
       )}
 
       {moveCommentEditor && isEditingRepertoire && (
-        <div className="modal-backdrop" onClick={() => setMoveCommentEditor(null)}>
+        <ModalBackdrop onClose={() => setMoveCommentEditor(null)}>
           <form className="modal-card stockfish-quick-modal move-comment-editor" role="dialog" aria-modal="true"
             aria-labelledby="move-comment-title" onClick={event => event.stopPropagation()}
             onSubmit={event => { event.preventDefault(); saveMoveComment(); }}>
@@ -10273,11 +10391,11 @@ function App() {
               <button type="submit">Save comment</button>
             </div>
           </form>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isStockfishQuickOpen && (
-        <div className="modal-backdrop" onClick={() => setIsStockfishQuickOpen(false)}>
+        <ModalBackdrop onClose={() => setIsStockfishQuickOpen(false)}>
           <div className="modal-card stockfish-quick-modal" onClick={(e) => e.stopPropagation()}>
             <div className="slider-stack single-column">
               <label>
@@ -10316,11 +10434,11 @@ function App() {
               </label>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isTrainingStatsMenuOpen && (
-        <div className="modal-backdrop" onClick={() => setIsTrainingStatsMenuOpen(false)}>
+        <ModalBackdrop onClose={() => setIsTrainingStatsMenuOpen(false)}>
           <div className="modal-card stockfish-quick-modal" role="dialog" aria-modal="true" aria-labelledby="training-options-title" onClick={(event) => event.stopPropagation()}>
             <h3 id="training-options-title" className="eval-manager-title">Training options</h3>
             <div className="daily-review-panel">
@@ -10361,11 +10479,11 @@ function App() {
               <button type="button" onClick={() => setIsTrainingStatsMenuOpen(false)}>Close</button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isFindMissingOptionsOpen && (
-        <div className="modal-backdrop" onClick={() => setIsFindMissingOptionsOpen(false)}>
+        <ModalBackdrop onClose={() => setIsFindMissingOptionsOpen(false)}>
           <div className="modal-card stockfish-quick-modal" role="dialog" aria-modal="true"
             aria-label={isPlayerExplorer ? 'Find missing opponent moves options' : 'Find missing popular moves options'}
             onClick={(event) => event.stopPropagation()}>
@@ -10390,11 +10508,11 @@ function App() {
               </span>
             </label>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isLichessArrowOptionsOpen && (
-        <div className="modal-backdrop" onClick={() => setIsLichessArrowOptionsOpen(false)}>
+        <ModalBackdrop onClose={() => setIsLichessArrowOptionsOpen(false)}>
           <div className="modal-card stockfish-quick-modal" role="dialog" aria-modal="true" aria-label="Lichess arrow options" onClick={(event) => event.stopPropagation()}>
             <label className="inline-check">
               <input type="checkbox" checked={showLichessOnTreeMoves} onChange={(event) => setShowLichessOnTreeMoves(event.target.checked)} />
@@ -10405,22 +10523,22 @@ function App() {
               Show Lichess arrows only on the opponent’s turn
             </label>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isTreeArrowOptionsOpen && (
-        <div className="modal-backdrop" onClick={() => setIsTreeArrowOptionsOpen(false)}>
+        <ModalBackdrop onClose={() => setIsTreeArrowOptionsOpen(false)}>
           <div className="modal-card stockfish-quick-modal" role="dialog" aria-modal="true" aria-label="Tree arrow options" onClick={(event) => event.stopPropagation()}>
             <label className="inline-check">
               <input type="checkbox" checked={showMistakeArrows} onChange={(event) => setShowMistakeArrows(event.target.checked)} />
               Show red arrows for mistakes
             </label>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isMistakeHistoryOptionsOpen && (
-        <div className="modal-backdrop" onClick={() => setIsMistakeHistoryOptionsOpen(false)}>
+        <ModalBackdrop onClose={() => setIsMistakeHistoryOptionsOpen(false)}>
           <div className="modal-card stockfish-quick-modal" role="dialog" aria-modal="true" aria-label="Find common mistakes options" onClick={(event) => event.stopPropagation()}>
             <label className="inline-check">
               Look for mistakes in
@@ -10437,11 +10555,11 @@ function App() {
               </select>
             </label>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isSuddenDeathSettingsOpen && (
-        <div className="modal-backdrop" onClick={() => setIsSuddenDeathSettingsOpen(false)}>
+        <ModalBackdrop onClose={() => setIsSuddenDeathSettingsOpen(false)}>
           <div className="modal-card stockfish-quick-modal sudden-death-settings-modal" onClick={(e) => e.stopPropagation()}>
             <h3 className="eval-manager-title">Sudden death settings</h3>
             <div className="slider-stack single-column">
@@ -10554,11 +10672,11 @@ function App() {
               )}
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isEvalManagerOpen && (
-        <div className="modal-backdrop" onClick={() => { if (!isTreeEvalRunning) setIsEvalManagerOpen(false); }}>
+        <ModalBackdrop onClose={isTreeEvalRunning ? undefined : () => setIsEvalManagerOpen(false)}>
           <div className="modal-card stockfish-quick-modal eval-manager-modal" onClick={(e) => e.stopPropagation()}>
             <h3 className="eval-manager-title">{`${STOCKFISH_ENGINE_NAME} evals`}</h3>
             <div className="eval-progress-block">
@@ -10615,12 +10733,12 @@ function App() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
 
       {isDbStatsOpen && (
-        <div className="modal-backdrop" onClick={() => setIsDbStatsOpen(false)}>
+        <ModalBackdrop onClose={() => setIsDbStatsOpen(false)}>
           <div className="modal-card db-stats-modal" onClick={(e) => e.stopPropagation()}>
             <h3 className="eval-manager-title">DB stats</h3>
             {(['white', 'black'] as Side[]).map((side) => (
@@ -10655,182 +10773,25 @@ function App() {
               </section>
             ))}
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isOptionsOpen && (
-        <div className="modal-backdrop" onClick={() => { if (!isTreeEvalRunning) setIsOptionsOpen(false); }}>
-          <div className="modal-card options-modal main-options-modal" onClick={(e) => e.stopPropagation()}>
-            <div
-              className={`current-repertoire ${!isBrowseMode ? 'active-repertoire' : ''} ${isEditingRepertoire ? 'editing-repertoire' : ''}`}
-              title={activeRepertoireName}
-            >
-              {isBrowseMode ? activeRepertoireName : `${activeSide}: ${activeRepertoireName}`}
-            </div>
-            <div className="options-grid">
-              {isBrowseMode && <AnalysisButton
-                dark={themeMode === 'dark'}
-                onQuick={() => { setIsOptionsOpen(false); void analyzeCurrentGame(); }}
-                onDeep={() => { setIsOptionsOpen(false); void analyzeCurrentGame(true); }}
-                onReport={gameAnalysisReport && gameAnalysisReportMatchesLine ? () => { setIsOptionsOpen(false); setShowAnalysisReport(true); } : undefined}
-                benchmark={analysisBenchmarkElo} onBenchmarkChange={setAnalysisBenchmarkElo}
-                context={analysisContext} onContextChange={updateAnalysisContext}
-                running={Boolean(analysisGameProgress)}
-                disabled={isTrainingActive || isSuddenDeathActive || isExampleReplayActive || isTreeEvalRunning || (!analysisGameProgress && mainLinePath.length < 2)}>
-                {analysisGameProgress ? 'Stop analysis' : gameAnalysisReportMatchesLine ? 'View game report' : 'Analyze game'}
-              </AnalysisButton>}
-              <button
-                disabled={isTreeEvalRunning}
-                onClick={() => {
-                  setIsTempBoardFlipped((prev) => !prev);
-                  setIsOptionsOpen(false);
-                }}
-              >
-                Rotate board
-              </button>
-              <button
-                disabled={isTreeEvalRunning}
-                onClick={() => {
-                  setNewRepertoireName('');
-                  setIsNewRepertoireOpen(true);
-                  setIsOptionsOpen(false);
-                }}
-              >
-                New repertoire ({newRepertoireSide})
-              </button>
-              <button
-                disabled={isTreeEvalRunning}
-                onClick={() => {
-                  setIsLoadRepertoireOpen(true);
-                  setIsOptionsOpen(false);
-                }}
-              >
-                Load repertoire ({loadRepertoireSide})
-              </button>
-              <button
-                disabled={isTreeEvalRunning || isBackupIoRunning || Boolean(analysisGameProgress)}
-                onClick={() => {
-                  setIsOptionsOpen(false);
-                  setImportMode('review');
-                  importInputRef.current?.click();
-                }}
-              >
-                Load PGN
-              </button>
-              <button
-                disabled={isTreeEvalRunning || isBackupIoRunning || mainLinePath.length < 2}
-                onClick={() => { void saveCurrentGamePgn(); }}
-              >
-                Save PGN
-              </button>
-              <button
-                disabled={isBrowseMode || isTreeEvalRunning}
-                onClick={() => {
-                  exportCurrentRepertoirePgn();
-                  setIsOptionsOpen(false);
-                }}
-              >
-                Export current repertoire PGN
-              </button>
-              <button
-                disabled={isBrowseMode || isTreeEvalRunning}
-                onClick={() => {
-                  openImportDialog('current');
-                  setIsOptionsOpen(false);
-                }}
-              >
-                Import into current repertoire
-              </button>
-              <button
-                onClick={() => {
-                  setIsOptionsOpen(false);
-                  setIsEvalManagerOpen(true);
-                }}
-              >
-                {`Add ${STOCKFISH_ENGINE_NAME} evals`}
-              </button>
-              <button
-                onClick={() => {
-                  setIsOptionsOpen(false);
-                  setIsDbStatsOpen(true);
-                }}
-              >
-                DB stats
-              </button>
-              <button
-                disabled={isTreeEvalRunning || !hasExportableDbGames}
-                onClick={() => {
-                  exportWholeDatabasePgn();
-                  setIsOptionsOpen(false);
-                }}
-              >
-                Export whole DB PGN
-              </button>
-              <button
-                disabled={isTreeEvalRunning}
-                onClick={() => {
-                  openImportDialog('db');
-                  setIsOptionsOpen(false);
-                }}
-              >
-                Import whole DB
-              </button>
-              <button
-                disabled={isTreeEvalRunning || isBackupIoRunning}
-                onClick={() => {
-                  void saveBackupToFile();
-                }}
-              >
-                {isBackupIoRunning ? 'Saving...' : 'Save backup'}
-              </button>
-              <button
-                disabled={isTreeEvalRunning || isBackupIoRunning}
-                onClick={() => {
-                  void restoreBackupFromFilePicker();
-                }}
-              >
-                {isBackupIoRunning ? 'Restoring...' : 'Restore backup'}
-              </button>
-              <button
-                className="danger"
-                disabled={isTreeEvalRunning}
-                onClick={clearWholeDatabase}
-              >
-                Delete whole DB
-              </button>
-              {isMobileClient && (
-                <button
-                  disabled={isTreeEvalRunning}
-                  onClick={() => {
-                    void shareFen();
-                    setIsOptionsOpen(false);
-                  }}
+        <ModalBackdrop onClose={() => setIsOptionsOpen(false)}>
+          <div className="modal-card main-options-modal" role="dialog" aria-modal="true" aria-labelledby="main-options-title"
+            onClick={(event) => event.stopPropagation()}>
+            <header className="main-options-head">
+              <div>
+                <h2 id="main-options-title">Options {isBackupIoRunning && <span className="spinner" aria-hidden="true" />}</h2>
+                <div
+                  className={`current-repertoire ${!isBrowseMode ? 'active-repertoire' : ''} ${isEditingRepertoire ? 'editing-repertoire' : ''}`}
+                  title={activeRepertoireName}
                 >
-                  Share FEN
-                </button>
-              )}
-              <button
-                disabled={isTreeEvalRunning}
-                onClick={() => {
-                  openInLichessAnalysis();
-                  setIsOptionsOpen(false);
-                }}
-              >
-                Analyse with Lichess
-              </button>
-              <button
-                disabled={isTreeEvalRunning}
-                onClick={() => {
-                  setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'));
-                  setIsOptionsOpen(false);
-                }}
-              >
-                {themeMode === 'dark' ? 'Light mode' : 'Dark mode'}
-              </button>
-            </div>
-            <div className="options-footer-link-wrap">
+                  {isBrowseMode ? activeRepertoireName : `${activeSide}: ${activeRepertoireName}`}
+                </div>
+              </div>
               <a
-                className="options-footer-link"
+                className="main-options-project"
                 href={PROJECT_GITHUB_URL}
                 target="_blank"
                 rel="noopener noreferrer external"
@@ -10845,13 +10806,135 @@ function App() {
                   <path d="M12 2A10 10 0 0 0 2 12C2 16.42 4.87 20.17 8.84 21.5C9.34 21.58 9.5 21.27 9.5 21V19.22C6.73 19.82 6.14 17.88 6.14 17.88C5.68 16.73 5.03 16.42 5.03 16.42C4.12 15.8 5.1 15.82 5.1 15.82C6.1 15.89 6.63 16.85 6.63 16.85C7.53 18.38 8.97 17.94 9.54 17.69C9.63 17.03 9.89 16.58 10.18 16.32C7.97 16.07 5.65 15.21 5.65 11.39C5.65 10.31 6.04 9.43 6.68 8.75C6.58 8.5 6.24 7.45 6.77 6.07C6.77 6.07 7.61 5.8 9.5 7.08C10.29 6.86 11.15 6.75 12 6.75C12.85 6.75 13.71 6.86 14.5 7.08C16.39 5.8 17.23 6.07 17.23 6.07C17.76 7.45 17.42 8.5 17.32 8.75C17.96 9.43 18.35 10.31 18.35 11.39C18.35 15.22 16.02 16.06 13.81 16.31C14.17 16.62 14.5 17.24 14.5 18.19V21C14.5 21.27 14.66 21.59 15.17 21.5C19.14 20.16 22 16.42 22 12A10 10 0 0 0 12 2Z" />
                 </svg>
               </a>
+              <button type="button" aria-label="Close options" autoFocus
+                onClick={() => setIsOptionsOpen(false)}>×</button>
+            </header>
+            <div className="main-options-body" aria-busy={isBackupIoRunning}>
+              <div>
+                <section aria-labelledby="options-board">
+                  <h3 id="options-board">Board</h3>
+                  <button type="button" aria-pressed={pawnStructure} disabled={isTreeEvalRunning}
+                    title={pawnStructure ? 'Show all pieces' : 'Show only pawns'}
+                    onClick={() => { togglePawnStructure(); setIsOptionsOpen(false); }}>
+                    {pawnStructure && <span aria-hidden="true">✓ </span>}Pawn structure
+                  </button>
+                  <button type="button" disabled={!canPlayNullMove} aria-describedby={nullMoveDisabledReason ? 'null-move-help' : undefined}
+                    title={nullMoveDisabledReason ?? (nullMoveActive ? 'Restore the previous position' : 'Pass the turn to the other side')}
+                    onClick={() => { playNullMove(); setIsOptionsOpen(false); }}>
+                    {nullMoveActive ? 'Undo null move' : 'Null move'}
+                  </button>
+                  <button type="button" disabled={isTreeEvalRunning}
+                    onClick={() => { setIsTempBoardFlipped(prev => !prev); setIsOptionsOpen(false); }}>
+                    Rotate board
+                  </button>
+                  <button type="button" disabled={isTreeEvalRunning}
+                    onClick={() => { setThemeMode(prev => prev === 'dark' ? 'light' : 'dark'); setIsOptionsOpen(false); }}>
+                    {themeMode === 'dark' ? 'Light mode' : 'Dark mode'}
+                  </button>
+                  <button type="button" disabled={isTreeEvalRunning}
+                    onClick={() => { openInLichessAnalysis(); setIsOptionsOpen(false); }}>
+                    Open in Lichess
+                  </button>
+                  {isMobileClient && (
+                    <button type="button" disabled={isTreeEvalRunning}
+                      onClick={() => { void shareFen(); setIsOptionsOpen(false); }}>
+                      Share FEN
+                    </button>
+                  )}
+                  {nullMoveDisabledReason && <small id="null-move-help">{nullMoveDisabledReason}</small>}
+                </section>
+                <section aria-labelledby="options-game">
+                  <h3 id="options-game">Game</h3>
+                  <button type="button" disabled={isTreeEvalRunning || isBackupIoRunning || Boolean(analysisGameProgress)}
+                    onClick={() => {
+                      setIsOptionsOpen(false);
+                      setImportMode('review');
+                      importInputRef.current?.click();
+                    }}>
+                    Load PGN
+                  </button>
+                  <button type="button" disabled={isTreeEvalRunning || isBackupIoRunning || !canUseGameLine || mainLinePath.length < 2}
+                    title={canUseGameLine ? undefined : 'A game with a null move cannot be saved as PGN'}
+                    onClick={() => { void saveCurrentGamePgn(); }}>
+                    Save PGN
+                  </button>
+                  {isBrowseMode && <AnalysisButton
+                    dark={themeMode === 'dark'}
+                    onQuick={() => { setIsOptionsOpen(false); void analyzeCurrentGame(); }}
+                    onDeep={() => { setIsOptionsOpen(false); void analyzeCurrentGame(true); }}
+                    onReport={gameAnalysisReport && gameAnalysisReportMatchesLine ? () => { setIsOptionsOpen(false); setShowAnalysisReport(true); } : undefined}
+                    benchmark={analysisBenchmarkElo} onBenchmarkChange={setAnalysisBenchmarkElo}
+                    context={analysisContext} onContextChange={updateAnalysisContext}
+                    running={Boolean(analysisGameProgress)}
+                    disabled={isTrainingActive || isSuddenDeathActive || Boolean(suddenDeathGameOver) || isExampleReplayActive ||
+                      isTreeEvalRunning || playerAssessmentRunning || (!analysisGameProgress && (!canUseGameLine || mainLinePath.length < 2))}>
+                    {analysisGameProgress ? 'Stop analysis' : gameAnalysisReportMatchesLine ? 'View game report' : 'Analyze game'}
+                  </AnalysisButton>}
+                </section>
+              </div>
+              <div>
+                <section aria-labelledby="options-repertoires">
+                  <h3 id="options-repertoires">Repertoires</h3>
+                  <button type="button" disabled={isTreeEvalRunning} aria-label={`New repertoire (${newRepertoireSide})`}
+                    onClick={() => {
+                      setNewRepertoireName('');
+                      setIsNewRepertoireOpen(true);
+                      setIsOptionsOpen(false);
+                    }}>
+                    New ({newRepertoireSide})
+                  </button>
+                  <button type="button" disabled={isTreeEvalRunning} aria-label={`Load repertoire (${loadRepertoireSide})`}
+                    onClick={() => { setIsLoadRepertoireOpen(true); setIsOptionsOpen(false); }}>
+                    Load ({loadRepertoireSide})
+                  </button>
+                  {!isBrowseMode && <>
+                    <button type="button" disabled={isTreeEvalRunning || isBackupIoRunning} aria-label="Import PGN into current repertoire"
+                      onClick={() => { void openImportDialog('current'); setIsOptionsOpen(false); }}>
+                      Import PGN
+                    </button>
+                    <button type="button" disabled={isTreeEvalRunning || isBackupIoRunning} aria-label="Export PGN of current repertoire"
+                      onClick={() => { void exportCurrentRepertoirePgn(); setIsOptionsOpen(false); }}>
+                      Export PGN
+                    </button>
+                  </>}
+                </section>
+                <section aria-labelledby="options-database">
+                  <h3 id="options-database">Database</h3>
+                  <button type="button" onClick={() => { setIsOptionsOpen(false); setIsDbStatsOpen(true); }}>
+                    DB stats
+                  </button>
+                  <button type="button" onClick={() => { setIsOptionsOpen(false); setIsEvalManagerOpen(true); }}>
+                    {`${STOCKFISH_ENGINE_NAME} evals`}
+                  </button>
+                  <button type="button" disabled={isTreeEvalRunning || isBackupIoRunning}
+                    onClick={() => { void openImportDialog('db'); setIsOptionsOpen(false); }}>
+                    Import whole DB
+                  </button>
+                  <button type="button" disabled={isTreeEvalRunning || isBackupIoRunning || !hasExportableDbGames}
+                    onClick={() => { void exportWholeDatabasePgn(); setIsOptionsOpen(false); }}>
+                    Export DB PGN
+                  </button>
+                  <button type="button" disabled={isTreeEvalRunning || isBackupIoRunning}
+                    onClick={() => { void saveBackupToFile(); }}>
+                    Save backup
+                  </button>
+                  <button type="button" disabled={isTreeEvalRunning || isBackupIoRunning}
+                    onClick={() => { void restoreBackupFromFilePicker(); }}>
+                    Restore backup
+                  </button>
+                  <button type="button" className="danger" disabled={isTreeEvalRunning || isBackupIoRunning}
+                    onClick={clearWholeDatabase}>
+                    Delete whole DB
+                  </button>
+                </section>
+              </div>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isNewRepertoireOpen && (
-        <div className="modal-backdrop" onClick={() => setIsNewRepertoireOpen(false)}>
+        <ModalBackdrop onClose={() => setIsNewRepertoireOpen(false)}>
           <div className="modal-card options-modal" onClick={(e) => e.stopPropagation()}>
             <div className="card-head">
               <h2>New repertoire ({newRepertoireSide})</h2>
@@ -10887,11 +10970,11 @@ function App() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isLoadRepertoireOpen && (
-        <div className="modal-backdrop" onClick={() => { setIsLoadRepertoireOpen(false); cancelRenamingRepertoire(); }}>
+        <ModalBackdrop onClose={() => { setIsLoadRepertoireOpen(false); cancelRenamingRepertoire(); }}>
           <div className="modal-card options-modal" onClick={(e) => e.stopPropagation()}>
             <div className="card-head">
               <h2>Load repertoire ({loadRepertoireSide})</h2>
@@ -10973,11 +11056,11 @@ function App() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {isLichessFilterOpen && (
-        <div className="modal-backdrop" onClick={() => { setIsLichessFilterOpen(false); setIsLichessTokenEditorOpen(false); }}>
+        <ModalBackdrop onClose={() => { setIsLichessFilterOpen(false); setIsLichessTokenEditorOpen(false); }}>
           <div className="modal-card filters-modal" role="dialog" aria-modal="true" aria-labelledby="lichess-filters-title" onClick={(e) => e.stopPropagation()}>
             <div className="card-head">
               <h2 id="lichess-filters-title">Lichess filters</h2>
@@ -11231,10 +11314,10 @@ function App() {
               </div>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
       {isLichessTokenEditorOpen && (
-        <div className="modal-backdrop" onClick={closeLichessTokenEditor}>
+        <ModalBackdrop onClose={closeLichessTokenEditor}>
           <div className="modal-card options-modal token-editor-modal" onClick={(e) => e.stopPropagation()}>
             <div className="card-head">
               <h2>Lichess token</h2>
@@ -11266,7 +11349,7 @@ function App() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
     </div>
   );
