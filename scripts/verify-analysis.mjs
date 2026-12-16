@@ -26,8 +26,12 @@ function moduleUrl(file) {
   });
   const result = url(source); compiled.set(file, result); return result;
 }
-const { pawnPlacement, toggleNullMove, appendVariationMove, variationPosition, undoVariationMove, threatPositionFen } =
+const { pawnPlacement, toggleNullMove, appendVariationMove, variationPosition, undoVariationMove, threatPositionFen, equivalentThreats } =
   await import(moduleUrl('src/boardTools.ts'));
+assert.deepEqual(equivalentThreats([{ bestMove: 'e7e5', cp: -20 }, { bestMove: 'c7c5', cp: -30 },
+  { bestMove: 'd7d5', cp: -31 }]), ['e7e5', 'c7c5']);
+assert.deepEqual(equivalentThreats([{ bestMove: 'a', mate: 2 }, { bestMove: 'b', mate: 2 },
+  { bestMove: 'c', mate: 3 }, { bestMove: 'd', cp: 900 }]), ['a', 'b']);
 {
   const chess = new Chess();
   const start = chess.fen();

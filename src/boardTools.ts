@@ -76,3 +76,13 @@ export function threatPositionFen(fen: string): string | null {
   const chess = new Chess(fen);
   return chess.isCheck() ? null : chess.move(null).after;
 }
+
+// Compare only exact Stockfish scores from the same search depth. A forced
+// mate is comparable only with another mate at the same distance.
+export function equivalentThreats(lines: { bestMove: string; cp?: number; mate?: number }[]) {
+  const best = lines[0];
+  if (!best) return [];
+  return lines.filter((line, index) => index === 0 || (best.cp !== undefined
+    ? line.cp !== undefined && Math.abs(best.cp - line.cp) <= 10
+    : best.mate !== undefined && line.mate === best.mate)).map(line => line.bestMove);
+}

@@ -1787,18 +1787,6 @@ span.engine-pv-move {
 
 .train-options-btn { touch-action: manipulation; }
 
-/* Occupies the same space as the two training controls in the portrait tab bar. */
-.show-threats-btn {
-  --move-control-width: 5.4rem;
-  line-height: 1.1;
-}
-
-.portrait-tabbar > button.show-threats-btn {
-  width: var(--move-control-width);
-  min-width: var(--move-control-width);
-  font-size: 0.82rem;
-}
-
 .app .show-threats-btn[aria-pressed="true"] {
   color: #b91c1c;
   background: #fee2e2;

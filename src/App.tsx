@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Chess, type Move } from 'chess.js';
-import { appendVariationMove, pawnPlacement, threatPositionFen, toggleNullMove, undoVariationMove, variationPosition,
+import { appendVariationMove, equivalentThreats, pawnPlacement, threatPositionFen, toggleNullMove, undoVariationMove, variationPosition,
   type AnalysisScratchPosition } from './boardTools';
 import { Chessground } from '@lichess-org/chessground';
 import type { Api as ChessgroundApi } from '@lichess-org/chessground/api';
@@ -518,6 +518,8 @@ const ARROW_BRUSHES: DrawBrushes = {
   annotation: { key: 'annotation', color: '#d10076', opacity: 1, lineWidth: 11 },
   green: { key: 'g', color: '#15781b', opacity: 1, lineWidth: 10 },
   red: { key: 'r', color: '#882020', opacity: 1, lineWidth: 10 },
+  threat: { key: 'threat', color: '#d50920', opacity: 1, lineWidth: 15 },
+  threatAlt: { key: 'threatAlt', color: '#c63838', opacity: 0.58, lineWidth: 9 },
   blue: { key: 'b', color: '#003088', opacity: 1, lineWidth: 10 },
   purple: { key: 'p', color: '#7c3aed', opacity: 1, lineWidth: 10 },
   yellow: { key: 'y', color: '#e68f00', opacity: 1, lineWidth: 10 },
@@ -1529,6 +1531,17 @@ function FlashcardIcon() {
     <TabIconBase>
       <rect x="4.5" y="5.5" width="15" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.9" />
       <path d="M8 9h8M8 12h5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+    </TabIconBase>
+  );
+}
+
+function ThreatsIcon() {
+  return (
+    <TabIconBase>
+      <g fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M6.5 10.5a3.5 3.5 0 1 1 4 0c0 3 1.1 4.7 3 6.5h-10c1.9-1.8 3-3.5 3-6.5Z" />
+        <path d="M3.5 17 2 21h13l-1.5-4M22 3l-7 7m0-5v5h5" />
+      </g>
     </TabIconBase>
   );
 }
@@ -3261,7 +3274,9 @@ function App() {
 
   const autoArrows = useMemo<DrawShape[]>(() => {
     if (showThreats) {
-      return threatMoves.map(({ lastMove: [orig, dest] }) => ({ orig, dest, brush: 'red' }));
+      return threatMoves.map(({ lastMove: [orig, dest] }, index) => ({
+        orig, dest, brush: index === 0 ? 'threat' : 'threatAlt',
+      })).reverse();
     }
     if (reviewPositionOnBoard && !analysisScratchFen) {
       return softenOverlappingArrows(reviewPosition.moves.flatMap<DrawShape>(row => {
@@ -3742,6 +3757,16 @@ function App() {
     // Keep ownership with the active search until bestmove drains it, even
     // when the user has already switched positions or turned threats off.
     let activeThreatFen: string | null = null;
+    let threatDepth = 0;
+    let threatCount = 0;
+    const threatLines: Parameters<typeof equivalentThreats>[0] = [];
+    const publishThreats = () => {
+      const fen = activeThreatFen;
+      if (!fen || !threatLines.length) return;
+      const moves = equivalentThreats(threatLines);
+      setThreatResult(prev => prev?.fen === fen && prev.moves.length === moves.length &&
+        moves.every((move, index) => move === prev.moves[index]) ? prev : { fen, moves });
+    };
     stockfishRef.current = worker;
     isSearchingRef.current = false;
     pendingAnalysisRef.current = null;
@@ -3761,6 +3786,9 @@ function App() {
       setEngineLines([]);
       setEngineStatus('analyzing');
       activeThreatFen = pending.threats ? pending.fen : null;
+      threatDepth = 0;
+      threatCount = pending.multipv;
+      threatLines.length = 0;
       if (!activeThreatFen) setStockfishLinesFen(pending.fen);
       engineWhitePerspectiveMultiplierRef.current = whitePerspectiveMultiplierFromFen(pending.fen);
       w.postMessage(`setoption name MultiPV value ${pending.multipv}`);
@@ -3856,6 +3884,19 @@ function App() {
         const multipv = Number(multipvMatch[1]);
         const pv = pvMatch[1].trim();
         const bestMove = pv.split(' ')[0] || '';
+        if (activeThreatFen) {
+          const depth = Number(text.match(/ depth (\d+)/)?.[1]);
+          if (!depth || depth < threatDepth || (!cpMatch && !mateMatch) || /lowerbound|upperbound/.test(text)) return;
+          if (multipv === 1) {
+            threatDepth = depth;
+            threatLines.length = 0;
+          }
+          if (depth !== threatDepth || multipv !== threatLines.length + 1) return;
+          threatLines.push({ bestMove, cp: cpMatch ? Number(cpMatch[1]) : undefined,
+            mate: mateMatch ? Number(mateMatch[1]) : undefined });
+          if (multipv === threatCount || depth === 1) publishThreats();
+          return;
+        }
         const perspective = engineWhitePerspectiveMultiplierRef.current;
         const normalizedCp = cpMatch ? Number(cpMatch[1]) * perspective : null;
         const normalizedMate = mateMatch ? Number(mateMatch[1]) * perspective : null;
@@ -3873,13 +3914,7 @@ function App() {
         lineCacheRef.current.set(multipv, { multipv, scoreText, pv, bestMove, evalValue });
         if (selectedEngineRef.current === 'stockfish' && engineRunningRef.current) {
           const lines = Array.from(lineCacheRef.current.values()).sort((a, b) => a.multipv - b.multipv);
-          if (activeThreatFen) {
-            const fen = activeThreatFen;
-            const moves = lines.map(line => line.bestMove);
-            // A deeper PV often has the same first move. Only those first moves are visible.
-            setThreatResult(prev => prev?.fen === fen && prev.moves.length === moves.length &&
-              moves.every((move, index) => move === prev.moves[index]) ? prev : { fen, moves });
-          } else setEngineLines(lines);
+          setEngineLines(lines);
         }
         if (multipv === 1 && treeEvalAwaiterRef.current) {
           treeEvalAwaiterRef.current.latestScore = scoreText;
@@ -3911,6 +3946,7 @@ function App() {
           return;
         }
         isSearchingRef.current = false;
+        publishThreats();
         activeThreatFen = null;
         if (treeEvalAwaiterRef.current) {
           const { latestScore, resolve } = treeEvalAwaiterRef.current;
@@ -9074,9 +9110,9 @@ function App() {
 
   const showDesktopMoveActions = !isExampleReplayActive && !suddenDeathGameOver;
   const threatsButton = (
-    <button type="button" className="show-threats-btn" aria-pressed={showThreats}
+    <button type="button" className="mode-icon-btn show-threats-btn" aria-label="Show threats" aria-pressed={showThreats}
       disabled={threatsDisabled} title={threatsTitle} onClick={toggleThreats}>
-      Show threats
+      <ThreatsIcon />
     </button>
   );
   const dailyUnavailable = Boolean(!positionTraining.ready || !dailyPlan.length || trainingSession ||
