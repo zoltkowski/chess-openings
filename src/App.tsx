@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -2832,6 +2833,7 @@ function App() {
     y: number;
     openedAt: number;
   } | null>(null);
+  const [hiddenNotationBranches, setHiddenNotationBranches] = useState<Set<string>>(() => new Set());
   const [moveCommentEditor, setMoveCommentEditor] = useState<{ nodeId: string; draft: string } | null>(null);
   const [browseAnnotations, setBrowseAnnotations] = useState<Record<string, BoardAnnotation[]>>({});
   const [drawingTarget, setDrawingTarget] = useState<string | null>(null);
@@ -7924,6 +7926,12 @@ function App() {
     !isReadOnlyRepertoire && !nullVariation && !isExampleReplayActive && !suddenDeathGameOver && !isBackupIoRunning;
   const menuNode = canEditLine && moveMenu && tree.nodes[moveMenu.node.id] === moveMenu.node
     ? moveMenu.node : undefined;
+  const menuParent = menuNode?.parentId ? tree.nodes[menuNode.parentId] : undefined;
+  const menuBranchIds = menuParent && menuParent.children.length > 1
+    ? (displayedMovePath.some(node => node.id === menuNode?.id)
+      ? menuParent.children.filter(id => id !== menuNode?.id)
+      : [menuNode!.id])
+    : [];
 
   const openMoveMenu = (node: MoveNode, button: HTMLButtonElement) => {
     if (!canEditLine || !node?.parentId || tree.nodes[node.id] !== node) return;
@@ -10075,7 +10083,8 @@ function App() {
                   )}
                   {!analysisGameProgress && <div ref={moveNotationRef} className="move-notation-line">
                     <div className="move-inline-wrap">
-                      {inlineMoves.map((move) => (
+                      {inlineMoves.map((move, moveIndex) => (
+                        <Fragment key={move.id}>
                         <MoveButton
                           key={move.id}
                           buttonRef={move.selected ? selectedMoveButtonRef : undefined}
@@ -10099,6 +10108,30 @@ function App() {
                             </span>
                           )}
                         </MoveButton>
+                        {isAnalysisMode && !nullVariation && displayedMovePath[moveIndex].children
+                          .filter(id => id !== move.id && !hiddenNotationBranches.has(id))
+                          .map(id => {
+                            const branch: MoveNode[] = [];
+                            let node: MoveNode | undefined = tree.nodes[id];
+                            while (node) {
+                              branch.push(node);
+                              node = tree.nodes[mainMoveId(tree, node) ?? ''];
+                            }
+                            return <span className="move-inline-variation" key={id}>
+                              <span>(</span>{branch.map((branchNode, index) => {
+                                const parent = tree.nodes[branchNode.parentId!];
+                                return <MoveButton key={branchNode.id}
+                                  className={`move-inline-item ${selectedNode.id === branchNode.id ? 'analysis-selected' : ''}`}
+                                  aria-current={selectedNode.id === branchNode.id ? 'step' : undefined}
+                                  onChoose={() => navigateToNode(activeSide, branchNode.id)}
+                                  onMenu={canEditLine ? button => openMoveMenu(branchNode, button) : undefined}>
+                                  <span className="move-inline-prefix">{inlineMovePrefix(parent.fen, index === 0)}</span>
+                                  <span>{toFigurineSan(branchNode.moveSan ?? '')}</span>
+                                </MoveButton>;
+                              })}<span>)</span>
+                            </span>;
+                          })}
+                        </Fragment>
                       ))}
                       {nullVariation?.moves.map((move, index) => {
                         const selected = index === nullVariation.index;
@@ -10267,6 +10300,17 @@ function App() {
           >
             {isAnalysisMode && (
               <button type="button" autoFocus onClick={createAnalysisBranch}>Create branch</button>
+            )}
+            {isAnalysisMode && menuBranchIds.length > 0 && (
+              <button type="button" onClick={() => {
+                const show = menuBranchIds.some(id => hiddenNotationBranches.has(id));
+                setHiddenNotationBranches(previous => {
+                  const next = new Set(previous);
+                  menuBranchIds.forEach(id => show ? next.delete(id) : next.add(id));
+                  return next;
+                });
+                setMoveMenu(null);
+              }}>{menuBranchIds.some(id => hiddenNotationBranches.has(id)) ? 'Show branch in notation' : 'Hide branch in notation'}</button>
             )}
             {menuMoveStatus && (
               <span className="tree-move-menu-status">{REPERTOIRE_MOVE_LABELS[menuMoveStatus]}</span>
