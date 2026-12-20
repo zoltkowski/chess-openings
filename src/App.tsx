@@ -7948,8 +7948,13 @@ function App() {
     setMoveMenu({ node, x, y, openedAt: Date.now() });
   };
 
+  const hasHiddenAlternative = (parent: MoveNode, id: string) =>
+    isAnalysisMode && parent.children.length > 1 && mainMoveId(tree, parent) === id &&
+    parent.children.some(child => child !== id && hiddenNotationBranches.has(child));
+
   const renderNotationBranch = (firstId: string): ReactNode => {
-    if (hiddenNotationBranches.has(firstId)) return null;
+    // Forward navigation remembers a longer line than the current position.
+    if (hiddenNotationBranches.has(firstId) && !path.some(node => node.id === firstId)) return null;
     const moves: ReactNode[] = [];
     let node: MoveNode | undefined = tree.nodes[firstId];
     let first = true;
@@ -7958,7 +7963,7 @@ function App() {
       const parent: MoveNode = tree.nodes[current.parentId!];
       moves.push(<MoveButton key={current.id}
         buttonRef={selectedNode.id === current.id ? selectedMoveButtonRef : undefined}
-        className={`move-inline-item ${selectedNode.id === current.id ? 'analysis-selected' : ''}`}
+        className={`move-inline-item ${current.children.length > 1 || hasHiddenAlternative(parent, current.id) ? 'has-alternatives' : ''} ${selectedNode.id === current.id ? 'analysis-selected' : ''}`}
         aria-current={selectedNode.id === current.id ? 'step' : undefined}
         onChoose={() => navigateToNode(activeSide, current.id)}
         onMenu={canEditLine ? button => openMoveMenu(current, button) : undefined}>
@@ -10121,7 +10126,7 @@ function App() {
                           key={move.id}
                           buttonRef={move.selected ? selectedMoveButtonRef : undefined}
                           aria-current={move.selected ? 'step' : undefined}
-                          className={`move-inline-item ${move.hasAlternatives ? 'has-alternatives' : ''} ${move.categoryClass ? `analysis-${move.categoryClass}` : ''} ${move.selected ? 'analysis-selected' : ''} ${move.missedInGames ? 'missed-in-games' : ''}`}
+                          className={`move-inline-item ${move.hasAlternatives || hasHiddenAlternative(notationPath[moveIndex], move.id) ? 'has-alternatives' : ''} ${move.categoryClass ? `analysis-${move.categoryClass}` : ''} ${move.selected ? 'analysis-selected' : ''} ${move.missedInGames ? 'missed-in-games' : ''}`}
                           data-move-status={move.moveStatus}
                           title={[move.moveStatus && REPERTOIRE_MOVE_LABELS[move.moveStatus], move.annotationTitle,
                             move.missedInGames && 'You played outside this repertoire here', move.comment].filter(Boolean).join('\n') || undefined}
@@ -10141,7 +10146,7 @@ function App() {
                           )}
                         </MoveButton>
                         {isAnalysisMode && !nullVariation && notationPath[moveIndex].children
-                          .filter(id => id !== move.id && !hiddenNotationBranches.has(id))
+                          .filter(id => id !== move.id)
                           .map(renderNotationBranch)}
                         </Fragment>
                       ))}
@@ -10216,7 +10221,7 @@ function App() {
                         <div key={node.id} className="tree-option">
                           <MoveButton
                             className={`tree-option-btn ${currentDeviations?.length ? 'missed-in-games' : ''}`}
-                            aria-pressed={analysisFork ? displayedMovePath.includes(node) : undefined}
+                            aria-pressed={analysisFork ? path.includes(node) : undefined}
                             data-move-status={moveStatus}
                             title={[moveStatus && REPERTOIRE_MOVE_LABELS[moveStatus],
                               currentDeviations?.length && 'You played outside this repertoire here', node.comment].filter(Boolean).join('\n') || undefined}
@@ -10322,6 +10327,9 @@ function App() {
             {isAnalysisMode && menuBranchIds.length > 0 && (
               <button type="button" onClick={() => {
                 const show = menuBranchIds.some(id => hiddenNotationBranches.has(id));
+                if (!show && menuParent && path.some(node => menuBranchIds.includes(node.id))) {
+                  navigateToNode(activeSide, menuParent.id);
+                }
                 setHiddenNotationBranches(previous => {
                   const next = new Set(previous);
                   menuBranchIds.forEach(id => show ? next.delete(id) : next.add(id));
