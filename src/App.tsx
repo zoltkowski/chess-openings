@@ -6850,6 +6850,7 @@ function App() {
 
     // Sharing the immutable tree is safe once repertoire autosave and the
     // repertoire's undo history are detached. Browse games remain in memory.
+    setHiddenNotationBranches(new Set());
     setAnalysisSession({
       returnTo: activeRepertoire ? {
         repertoireId: activeRepertoire.id, tree: activeRepertoire.tree, selectedNodeId: selectedNode.id, undo: undoStackBySide[activeSide],
@@ -7743,9 +7744,12 @@ function App() {
       portrait.removeEventListener('change', update);
     };
   }, [canGoForward, portraitTab, isTrainingActive, isExampleReplayActive, isAnalysisMode, showMixedEngines]);
+  // Navigation remembers the explored line. Notation follows sibling order.
+  const notationPath = useMemo(() => isAnalysisMode && !nullVariation
+    ? buildMoveLine(tree) : displayedMovePath, [isAnalysisMode, nullVariation, tree, displayedMovePath]);
   const displayedBookMoves = useMemo(
-    () => findBookMovesForGame(displayedMovePath, bookRepertoireIndex),
-    [displayedMovePath, bookRepertoireIndex],
+    () => findBookMovesForGame(notationPath, bookRepertoireIndex),
+    [notationPath, bookRepertoireIndex],
   );
   const getMoveStatus = useCallback((node: MoveNode) => {
     const parent = node.parentId ? tree.nodes[node.parentId] : undefined;
@@ -7754,7 +7758,7 @@ function App() {
   }, [tree, isBrowseMode, activeSide]);
   const inlineMoves = useMemo(
     () =>
-      displayedMovePath.slice(1).map((node, index) => {
+      notationPath.slice(1).map((node, index) => {
         const result = gameAnalysisReportMatchesLine ? gameAnalysisReport?.results.find((entry) => entry.nodeId === node.id) : undefined;
         const bookMove = displayedBookMoves.get(node.id);
         const annotation = result?.status === 'book'
@@ -7785,11 +7789,11 @@ function App() {
         return {
         id: node.id,
         san: toFigurineSan(node.moveSan ?? ''),
-        prefix: inlineMovePrefix(displayedMovePath[index].fen, index === 0),
+        prefix: inlineMovePrefix(notationPath[index].fen, index === 0),
         hasAlternatives: (node.children?.length ?? 0) > 1,
         moveStatus: getMoveStatus(node),
         comment: node.comment,
-        missedInGames: repertoireDeviations?.has(bookPositionFenKey(displayedMovePath[index].fen)) ?? false,
+        missedInGames: repertoireDeviations?.has(bookPositionFenKey(notationPath[index].fen)) ?? false,
         annotation,
         annotationTitle,
         categoryClass,
@@ -7797,7 +7801,7 @@ function App() {
         selected: canUseGameLine && selectedNode.id === node.id,
       };
       }),
-    [displayedMovePath, displayedBookMoves, gameAnalysisReportMatchesLine, gameAnalysisReport, selectedNode.id, canUseGameLine, repertoireDeviations, getMoveStatus],
+    [notationPath, displayedBookMoves, gameAnalysisReportMatchesLine, gameAnalysisReport, selectedNode.id, canUseGameLine, repertoireDeviations, getMoveStatus],
   );
   useLayoutEffect(() => {
     if ((!isBrowseMode && !nullVariation) || isTrainingActive || analysisGameProgress) return;
@@ -7927,8 +7931,10 @@ function App() {
   const menuNode = canEditLine && moveMenu && tree.nodes[moveMenu.node.id] === moveMenu.node
     ? moveMenu.node : undefined;
   const menuParent = menuNode?.parentId ? tree.nodes[menuNode.parentId] : undefined;
+  const menuBranch = isAnalysisMode && menuNode && buildPath(tree, menuNode.id).reverse()
+    .find(node => node.parentId && mainMoveId(tree, tree.nodes[node.parentId]) !== node.id);
   const menuBranchIds = menuParent && menuParent.children.length > 1
-    ? (displayedMovePath.some(node => node.id === menuNode?.id) || mainMoveId(tree, menuParent) === menuNode?.id
+    ? (mainMoveId(tree, menuParent) === menuNode?.id
       ? menuParent.children.filter(id => id !== menuNode?.id)
       : [menuNode!.id])
     : [];
@@ -7951,6 +7957,7 @@ function App() {
       const current: MoveNode = node;
       const parent: MoveNode = tree.nodes[current.parentId!];
       moves.push(<MoveButton key={current.id}
+        buttonRef={selectedNode.id === current.id ? selectedMoveButtonRef : undefined}
         className={`move-inline-item ${selectedNode.id === current.id ? 'analysis-selected' : ''}`}
         aria-current={selectedNode.id === current.id ? 'step' : undefined}
         onChoose={() => navigateToNode(activeSide, current.id)}
@@ -10133,7 +10140,7 @@ function App() {
                             </span>
                           )}
                         </MoveButton>
-                        {isAnalysisMode && !nullVariation && displayedMovePath[moveIndex].children
+                        {isAnalysisMode && !nullVariation && notationPath[moveIndex].children
                           .filter(id => id !== move.id && !hiddenNotationBranches.has(id))
                           .map(renderNotationBranch)}
                         </Fragment>
@@ -10305,6 +10312,12 @@ function App() {
           >
             {isAnalysisMode && (
               <button type="button" autoFocus onClick={createAnalysisBranch}>Create branch</button>
+            )}
+            {menuBranch && (
+              <button type="button" onClick={() => {
+                updateMoveTree(setRepertoireMoveStatus(tree, menuBranch.id, 'main'));
+                setMoveMenu(null);
+              }}>Make main</button>
             )}
             {isAnalysisMode && menuBranchIds.length > 0 && (
               <button type="button" onClick={() => {
