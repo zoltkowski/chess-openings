@@ -42,6 +42,7 @@ import { LichessStatsBar } from './analysis/LichessStatsBar';
 import { CompactEngineArrowsButton } from './CompactEngineArrowsButton';
 import { ModalBackdrop } from './ModalBackdrop';
 import { MoveButton } from './MoveButton';
+import { createExplorerClient, explorerOrigin, isCancellation, isPlayerExplorerUrl, lichessCacheKey } from './explorer';
 import { watchMenuHistory } from './menuHistory';
 import { isTouchContextMenu, useLongPressAction, useLongPressMenu } from './useLongPressMenu';
 import { buildMoveLine, mainMoveId, repertoireMoveStatus, setRepertoireMoveStatus, trainingMoveIds,
@@ -603,22 +604,6 @@ function explorerDateFilter(source: LichessSource, range: DateRange) {
     ? String(date.getFullYear())
     : `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
   return { since: format(since), until: format(now) };
-}
-
-function isPlayerExplorerUrl(url: string) {
-  return url.startsWith('https://explorer.lichess.ovh/player?');
-}
-
-function lichessCacheKey(url: string) {
-  if (isPlayerExplorerUrl(url)) return url;
-  try {
-    const parsed = new URL(url);
-    const fen = parsed.searchParams.get('fen');
-    if (fen) parsed.searchParams.set('fen', positionFenKey(fen) + ' 0 1');
-    return parsed.toString();
-  } catch {
-    return url;
-  }
 }
 
 function monthNumber(month: string) {
@@ -2710,7 +2695,7 @@ function App() {
   const [openingByFen, setOpeningByFen] = useState<Record<string, { eco: string; name: string }>>({});
   const [lichessStatus, setLichessStatus] = useState('idle');
   const [lichessApiIssueNote, setLichessApiIssueNote] = useState('');
-  const [lichessAuthRequired, setLichessAuthRequired] = useState(false);
+  const [tokenDraft, setTokenDraft] = useState('');
   const [lichessRateLimitedUntil, setLichessRateLimitedUntil] = useState<number | null>(null);
   const [showTreeArrows, setShowTreeArrows] = useState(true);
   const [showLichessArrows, setShowLichessArrows] = useState(true);
@@ -2741,6 +2726,8 @@ function App() {
   const [playerAssessmentNotice, setPlayerAssessmentNotice] = useState<{ key: string; message: string } | null>(null);
   const playerAssessmentJobRef = useRef<AbortController | null>(null);
   const [lichessApiToken, setLichessApiToken] = useState(initialLichessApiToken);
+  const explorerClient = useMemo(() => createExplorerClient(lichessApiToken), [lichessApiToken]);
+  const lichessAuthRequired = !explorerClient.available;
   const [dateRange, setDateRange] = useState<DateRange>(initialDateRange);
   const [lichessArrowThreshold, setLichessArrowThreshold] = useState<MoveThreshold>(initialLichessArrowThreshold);
   const [nextMissingMoveThreshold, setNextMissingMoveThreshold] = useState<MoveThreshold>(5);
@@ -3211,8 +3198,9 @@ function App() {
     return JSON.stringify([...positions].sort());
   }, [enabledRepertoiresBySide]);
   const getExplorerUrl = useCallback((fen: string, historyDates?: ExplorerDates, source = lichessSource) => {
-    const params = new URLSearchParams({ fen: fullBoardFen(fen), variant: FIXED_VARIANT, color: activeSide });
+    const params = new URLSearchParams({ fen: fullBoardFen(fen), variant: FIXED_VARIANT });
     if (source === 'player') {
+      params.set('color', activeSide);
       params.set('fen', bookPositionFenKey(fen) + ' 0 1');
       params.set('player', playerHandle.trim().toLowerCase());
       if (playerSpeeds.length && playerSpeeds.length !== PLAYER_SPEEDS.length) params.set('speeds', [...playerSpeeds].sort().join(','));
@@ -3229,7 +3217,7 @@ function App() {
     const top = maxTopGamesForSource(source), recent = maxRecentGamesForSource(source);
     if (top) params.set('topGames', String(top));
     if (recent) params.set('recentGames', String(recent));
-    return 'https://explorer.lichess.ovh/' + source + '?' + params;
+    return explorerOrigin + '/' + source + '?' + params;
   }, [activeSide, dateRange, lichessSource, playerHandle, playerSpeeds, selectedModes, selectedRatings, selectedSpeeds]);
 
   const explorerFen = lichessSource === 'player' || nullVariation ? selectedBoardFen : browseOpponentPosition?.fen ?? selectedNode.fen;
@@ -4268,6 +4256,7 @@ function App() {
             if (entry.expiresAt <= now && !isPlayerExplorerUrl(url)) continue;
             const data = (entry as LichessResponseCacheEntry).data;
             if (!data || typeof data !== 'object' || !Array.isArray(data.moves)) continue;
+            if (!URL.canParse(url)) continue;
             const key = lichessCacheKey(url);
             if (!nextMap.has(key) || nextMap.get(key)!.expiresAt < entry.expiresAt) {
               nextMap.set(key, { expiresAt: entry.expiresAt, data });
@@ -4275,7 +4264,8 @@ function App() {
           }
         }
         lichessResponseCacheRef.current = nextMap;
-      } catch {
+      } catch (error) {
+        console.error('Could not load explorer cache', error);
         lichessResponseCacheRef.current = new Map();
       } finally {
         lichessResponseCacheLoadedRef.current = true;
@@ -4307,8 +4297,8 @@ function App() {
       playerEntries.sort(([, a], [, b]) => b.expiresAt - a.expiresAt);
       for (const [url] of playerEntries.slice(LICHESS_CACHE_PLAYER_LIMIT)) delete merged[url];
       return merged;
-    }).catch(() => {
-      // Keep cache write failures silent.
+    }).catch(error => {
+      console.error('Could not persist explorer cache', error);
     });
   }, []);
 
@@ -4356,13 +4346,8 @@ function App() {
 
   const requestExplorer = useCallback(async (url: string, signal: AbortSignal,
     publish?: (snapshot: LichessResponse) => void, onChunk?: () => void) => {
-    const allowed = await waitForLichessRateSlot(signal);
-    signal.throwIfAborted();
-    if (!allowed) throw new Error("Lichess rate limit. Try again later.");
-    const token = lichessApiToken.trim();
-    const response = await fetch(url, { signal, headers: token ? { Authorization: 'Bearer ' + token } : undefined });
+    const response = await explorerClient.request(url, signal, waitForLichessRateSlot);
     if (response.status === 429) registerLichessRateLimit(response.headers.get("Retry-After"));
-    if (response.status === 401) setLichessAuthRequired(true);
     if (!response.ok) throw new Error('Lichess API error (' + response.status + ')');
     const received: { last: LichessResponse | null } = { last: null };
     await readExplorerResponse(response, snapshot => {
@@ -4375,15 +4360,15 @@ function App() {
     if (!result) throw new Error('Invalid Lichess response');
     const player = isPlayerExplorerUrl(url);
     if (player && (result.queuePosition ?? 0) > 0) throw new Error('Lichess is still indexing these games.');
-    setLichessAuthRequired(false);
     await setCachedLichessResponse(url, result, player);
     return result;
-  }, [lichessApiToken, registerLichessRateLimit, setCachedLichessResponse, waitForLichessRateSlot]);
+  }, [explorerClient, registerLichessRateLimit, setCachedLichessResponse, waitForLichessRateSlot]);
 
   const mistakeReviewOpen = mistakeReview !== null;
   const opponentReviewOpen = opponentReview !== null;
   const showingOpponentResult = opponentFindingOnBoard !== null;
   useEffect(() => {
+    if (!hasHydratedAppState) return;
     const controller = new AbortController();
     const isPlayer = lichessSource === 'player';
     const skip = (isPlayer && !playerHandle.trim()) || trainingSession?.side === activeSide;
@@ -4393,6 +4378,7 @@ function App() {
     let timedOut = false;
     let idle: number | undefined;
     let shown: LichessResponse | null = null;
+    let showingCache = false;
     const publish = (data: LichessResponse, status: string) => {
       shown = data;
       setLichessData(data);
@@ -4406,12 +4392,14 @@ function App() {
       idle = window.setTimeout(stopForTimeout, 20_000);
     };
     const run = async () => {
+      const debounce = waitMs(280);
       const cached = await getCachedLichessResponse(explorerUrl);
       if (disposed) return;
       setLichessApiIssueNote("");
-      const forceRefresh = explorerRefresh !== explorerRefreshHandledRef.current;
-      explorerRefreshHandledRef.current = explorerRefresh;
+      const forceRefresh = isPlayer && explorerRefresh !== explorerRefreshHandledRef.current;
+      if (isPlayer) explorerRefreshHandledRef.current = explorerRefresh;
       if (cached) {
+        showingCache = true;
         const fresh = !forceRefresh && cached.expiresAt > Date.now();
         publish(cached.data, fresh ? 'done' : 'refreshing');
         if (fresh) return;
@@ -4420,6 +4408,12 @@ function App() {
         setLichessDataFen(null);
         setLichessStatus('loading');
       }
+      if (!explorerClient.available) {
+        setLichessStatus(cached ? 'cached' : 'idle');
+        return;
+      }
+      await debounce;
+      if (disposed) return;
       if (Date.now() < lichessRateLimitedUntilRef.current) {
         setLichessStatus(cached ? 'cached' : 'limited');
         return;
@@ -4431,28 +4425,27 @@ function App() {
           if (!cached) publish(data, isPlayer ? 'indexing' : 'loading');
         }, resetIdle);
         if (!disposed) publish(final, 'done');
-      } catch (error) {
-        if (disposed) return;
-        setLichessApiIssueNote(timedOut ? "Lichess took too long. Retry to continue." : getErrorMessage(error, "Lichess request failed."));
-        setLichessStatus(shown ? cached ? 'cached' : 'partial' : Date.now() < lichessRateLimitedUntilRef.current ? 'limited' : 'error');
       } finally {
         window.clearTimeout(timeout);
         window.clearTimeout(idle);
       }
     };
-    // The cache is local, so show it before the navigation debounce expires.
-    void getCachedLichessResponse(explorerUrl).then(cached => {
-      if (!disposed && cached) publish(cached.data, cached.expiresAt > Date.now() ? 'done' : 'refreshing');
+    void run().catch(error => {
+      const aborted = isCancellation(error, controller.signal);
+      if (disposed) {
+        if (!aborted) console.error('Explorer failed after navigation', error);
+        return;
+      }
+      setLichessApiIssueNote(timedOut && aborted ? 'Lichess took too long. Retry to continue.' : getErrorMessage(error, 'Lichess request failed.'));
+      setLichessStatus(showingCache ? 'cached' : shown ? 'partial' : Date.now() < lichessRateLimitedUntilRef.current ? 'limited' : 'error');
     });
-    const timeout = window.setTimeout(() => { void run(); }, 280);
     return () => {
       disposed = true;
-      window.clearTimeout(timeout);
       window.clearTimeout(idle);
       controller.abort();
     };
   }, [activeSide, explorerFen, explorerRequestKey, explorerUrl, getCachedLichessResponse, isFindMissingSearchRunning, mistakeReviewOpen,
-    opponentReviewOpen, playerHistorySyncing,
+    opponentReviewOpen, playerHistorySyncing, hasHydratedAppState, explorerClient,
     lichessRateLimitedUntil, lichessSource, playerHandle, requestExplorer, trainingSession?.side, explorerRefresh]);
 
   useEffect(() => {
@@ -4479,11 +4472,7 @@ function App() {
     const url = getExplorerUrl(fen);
     const cached = await getCachedLichessResponse(url);
     if (cached || signal.aborted) return cached?.data ?? null;
-    try {
-      return await requestExplorer(url, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
-    } catch {
-      return null;
-    }
+    return requestExplorer(url, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
   };
 
   const playerSearchQuery = (signal: AbortSignal) => {
@@ -5131,7 +5120,7 @@ function App() {
       const reviewResults = await runGameReview({ path: gamePath, bookResults, deep, depth: engineDepth, benchmark: analysisMaiaElo,
         ratings: ratingMetadata, ratingSystem: analysisContext.ratingSystem, ratingPool: analysisContext.ratingPool,
         ratingSource: analysisContextSource,
-        explorerToken: lichessApiToken,
+        explorerToken: explorerClient.available ? lichessApiToken : undefined,
         releaseStockfish: releaseStockfishForMaia,
         prepareAlternatives: async () => {
           cancelMaiaEvaluations();
@@ -7391,12 +7380,8 @@ function App() {
   })();
   const shouldShowLichessAddTokenButton = lichessApiToken.trim().length === 0 || lichessAuthRequired;
   const closeLichessTokenEditor = () => {
-    if (lichessApiToken.trim().length > 0) {
-      setLichessAuthRequired(false);
-      if (lichessApiIssueNote.includes('401')) {
-        setLichessApiIssueNote('');
-      }
-    }
+    setLichessApiToken(tokenDraft.trim());
+    setTokenDraft('');
     setIsLichessTokenEditorOpen(false);
   };
   const openingFullTitle = resolvedOpening ? `${resolvedOpening.eco} ${resolvedOpening.name}` : '';
@@ -9413,11 +9398,11 @@ function App() {
                     {`Lichess API error (429), ${lichessData ? 'showing cached data' : 'no cached data'}`}
                   </div>
                 )}
-                {!mistakeReview && !usingLocalExplorer && !lichessAuthRequired && lichessApiIssueNote && (!explorerData || isPlayerExplorer) && (
+                {!mistakeReview && !usingLocalExplorer && !lichessAuthRequired && lichessApiIssueNote && (
                   <div className="status lichess-api-note">{lichessApiIssueNote}</div>
                 )}
-                {!mistakeReview && !usingLocalExplorer && lichessAuthRequired && (!isPlayerExplorer || lichessPlayer) && (
-                  <div className="status lichess-api-note">Lichess token missing or invalid (401).</div>
+                {!mistakeReview && !usingLocalExplorer && lichessAuthRequired && lichessStatus !== 'done' && (!isPlayerExplorer || lichessPlayer) && (
+                  <div className="status lichess-api-note">{lichessApiToken.trim() ? 'Lichess rejected the token (401).' : 'Add a Lichess token in the explorer filters.'}</div>
                 )}
                 {!mistakeReview && (!opponentReviewOpen || showingOpponentResult) && (explorerData || isPlayerExplorer) && (
                   <>
@@ -11126,7 +11111,7 @@ function App() {
                   )}
                   {shouldShowLichessAddTokenButton && (
                     <span className="player-handle-row">
-                      <button type="button" onClick={() => setIsLichessTokenEditorOpen(true)}>
+                      <button type="button" onClick={() => { setTokenDraft(lichessApiToken); setIsLichessTokenEditorOpen(true); }}>
                         Add token
                       </button>
                     </span>
@@ -11339,8 +11324,8 @@ function App() {
                 Token
                 <input
                   type="password"
-                  value={lichessApiToken}
-                  onChange={(e) => setLichessApiToken(e.target.value)}
+                  value={tokenDraft}
+                  onChange={(e) => setTokenDraft(e.target.value)}
                   placeholder="Paste token"
                   autoFocus
                 />

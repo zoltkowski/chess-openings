@@ -130,6 +130,7 @@ export async function lookupOpening(
   if (signal?.aborted) throw abortError();
   const hit = cached<OpeningEvidence>(key);
   if (hit !== undefined) return hit;
+  if (!token?.trim()) return null;
   const url = new URL("https://explorer.lichess.org/lichess");
   url.searchParams.set("fen", fen);
   url.searchParams.set("moves", "50");
