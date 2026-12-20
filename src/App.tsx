@@ -7928,7 +7928,7 @@ function App() {
     ? moveMenu.node : undefined;
   const menuParent = menuNode?.parentId ? tree.nodes[menuNode.parentId] : undefined;
   const menuBranchIds = menuParent && menuParent.children.length > 1
-    ? (displayedMovePath.some(node => node.id === menuNode?.id)
+    ? (displayedMovePath.some(node => node.id === menuNode?.id) || mainMoveId(tree, menuParent) === menuNode?.id
       ? menuParent.children.filter(id => id !== menuNode?.id)
       : [menuNode!.id])
     : [];
@@ -7940,6 +7940,31 @@ function App() {
     const x = Math.max(padding, Math.min(rect.left + rect.width / 2, window.innerWidth - padding));
     const y = Math.max(8, Math.min(rect.bottom + 8, window.innerHeight - 210));
     setMoveMenu({ node, x, y, openedAt: Date.now() });
+  };
+
+  const renderNotationBranch = (firstId: string): ReactNode => {
+    if (hiddenNotationBranches.has(firstId)) return null;
+    const moves: ReactNode[] = [];
+    let node: MoveNode | undefined = tree.nodes[firstId];
+    let first = true;
+    while (node) {
+      const current: MoveNode = node;
+      const parent: MoveNode = tree.nodes[current.parentId!];
+      moves.push(<MoveButton key={current.id}
+        className={`move-inline-item ${selectedNode.id === current.id ? 'analysis-selected' : ''}`}
+        aria-current={selectedNode.id === current.id ? 'step' : undefined}
+        onChoose={() => navigateToNode(activeSide, current.id)}
+        onMenu={canEditLine ? button => openMoveMenu(current, button) : undefined}>
+        <span className="move-inline-prefix">{inlineMovePrefix(parent.fen, first)}</span>
+        <span>{toFigurineSan(current.moveSan ?? '')}</span>
+      </MoveButton>);
+      if (!first) {
+        parent.children.filter(id => id !== current.id).forEach(id => moves.push(renderNotationBranch(id)));
+      }
+      first = false;
+      node = tree.nodes[mainMoveId(tree, current) ?? ''];
+    }
+    return <Fragment key={`branch-${firstId}`}><span className="variation-paren">(</span>{moves}<span className="variation-paren">)</span></Fragment>;
   };
 
   const createAnalysisBranch = () => {
@@ -10110,27 +10135,7 @@ function App() {
                         </MoveButton>
                         {isAnalysisMode && !nullVariation && displayedMovePath[moveIndex].children
                           .filter(id => id !== move.id && !hiddenNotationBranches.has(id))
-                          .map(id => {
-                            const branch: MoveNode[] = [];
-                            let node: MoveNode | undefined = tree.nodes[id];
-                            while (node) {
-                              branch.push(node);
-                              node = tree.nodes[mainMoveId(tree, node) ?? ''];
-                            }
-                            return <span className="move-inline-variation" key={id}>
-                              <span>(</span>{branch.map((branchNode, index) => {
-                                const parent = tree.nodes[branchNode.parentId!];
-                                return <MoveButton key={branchNode.id}
-                                  className={`move-inline-item ${selectedNode.id === branchNode.id ? 'analysis-selected' : ''}`}
-                                  aria-current={selectedNode.id === branchNode.id ? 'step' : undefined}
-                                  onChoose={() => navigateToNode(activeSide, branchNode.id)}
-                                  onMenu={canEditLine ? button => openMoveMenu(branchNode, button) : undefined}>
-                                  <span className="move-inline-prefix">{inlineMovePrefix(parent.fen, index === 0)}</span>
-                                  <span>{toFigurineSan(branchNode.moveSan ?? '')}</span>
-                                </MoveButton>;
-                              })}<span>)</span>
-                            </span>;
-                          })}
+                          .map(renderNotationBranch)}
                         </Fragment>
                       ))}
                       {nullVariation?.moves.map((move, index) => {
